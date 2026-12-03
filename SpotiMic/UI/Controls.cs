@@ -1,61 +1,46 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 
 namespace SpotiMic.UI;
 
-public static class Theme
+/// <summary>Base des contrôles dessinés à la main : double buffer, fond = couleur du parent.</summary>
+public abstract class PaintedControl : Control
 {
-    public static readonly Color Bg = Color.FromArgb(15, 17, 21);
-    public static readonly Color Card = Color.FromArgb(24, 27, 33);
-    public static readonly Color Border = Color.FromArgb(38, 42, 51);
-    public static readonly Color Text = Color.FromArgb(237, 239, 243);
-    public static readonly Color Muted = Color.FromArgb(139, 147, 161);
-    public static readonly Color Accent = Color.FromArgb(30, 215, 96);
-    public static readonly Color Track = Color.FromArgb(44, 49, 60);
-    public static readonly Color Hover = Color.FromArgb(34, 38, 46);
-    public static readonly Color Warn = Color.FromArgb(245, 165, 36);
-    public static readonly Color Error = Color.FromArgb(242, 95, 92);
-
-    private static readonly string Family =
-        FontFamily.Families.Any(f => f.Name == "Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
-    private static readonly string DisplayFamily =
-        FontFamily.Families.Any(f => f.Name == "Segoe UI Variable Display") ? "Segoe UI Variable Display" : "Segoe UI";
-
-    public static Font Ui(float size, FontStyle style = FontStyle.Regular) => new(Family, size, style);
-    public static Font Display(float size, FontStyle style = FontStyle.Bold) => new(DisplayFamily, size, style);
-
-    public static GraphicsPath Round(RectangleF r, float radius)
+    protected PaintedControl()
     {
-        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-        var p = new GraphicsPath();
-        if (d <= 0) { p.AddRectangle(r); return p; }
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
     }
 
-    public static void Smooth(Graphics g)
+    protected Color ParentBg => Parent?.BackColor ?? Theme.Bg;
+    protected float S => DeviceDpi / 96f;
+
+    /// <summary>Petit moteur d'animation : appelle <paramref name="step"/> ~60 fois/s tant qu'il renvoie true.</summary>
+    protected System.Windows.Forms.Timer Animator(Func<bool> step)
     {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        var t = new System.Windows.Forms.Timer { Interval = 15 };
+        t.Tick += (_, _) => { if (!step()) t.Stop(); Invalidate(); };
+        Disposed += (_, _) => t.Dispose();
+        return t;
     }
 
-    public static Color Blend(Color a, Color b, float t) => Color.FromArgb(
-        (int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t),
-        (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+    protected static float Approach(float v, float target, float k)
+    {
+        float n = v + (target - v) * k;
+        return Math.Abs(n - target) < 0.004f ? target : n;
+    }
 }
 
-/// <summary>Panneau à coins arrondis avec bordure.</summary>
+/// <summary>Panneau à coins arrondis avec un filet fin.</summary>
 public class Card : Panel
 {
     private Color _border = Theme.Border;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color BorderColor { get => _border; set { _border = value; Invalidate(); } }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public float Radius { get; set; } = 12;
 
     public Card()
     {
@@ -66,24 +51,28 @@ public class Card : Panel
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
-        // Fond = couleur du parent, puis carte arrondie par-dessus.
-        e.Graphics.Clear(Parent?.BackColor ?? Theme.Bg);
-        Theme.Smooth(e.Graphics);
-        var r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-        using var path = Theme.Round(r, 14);
-        using var fill = new SolidBrush(Theme.Card);
-        using var pen = new Pen(_border, 1.2f);
-        e.Graphics.FillPath(fill, path);
-        e.Graphics.DrawPath(pen, path);
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Bg);
+        Theme.Smooth(g);
+        using var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius * DeviceDpi / 96f);
+        using (var fill = new SolidBrush(BackColor)) g.FillPath(fill, path);
+        using var pen = new Pen(_border, 1f);
+        g.DrawPath(pen, path);
     }
 }
 
-/// <summary>Interrupteur animé façon Windows 11 / mobile.</summary>
-public class ToggleSwitch : Control
+/// <summary>Fine ligne de séparation.</summary>
+public class Separator : Control
 {
-    private bool _checked;
+    public Separator() { Height = 1; BackColor = Theme.Border; }
+}
+
+/// <summary>Interrupteur animé façon Windows 11 (contour quand OFF, plein quand ON).</summary>
+public class ToggleSwitch : PaintedControl
+{
+    private bool _checked, _hover;
     private float _pos;
-    private readonly System.Windows.Forms.Timer _anim = new() { Interval = 12 };
+    private readonly System.Windows.Forms.Timer _anim;
 
     public event EventHandler? CheckedChanged;
 
@@ -91,67 +80,92 @@ public class ToggleSwitch : Control
     public bool Checked
     {
         get => _checked;
-        set { if (_checked == value) return; _checked = value; _anim.Start(); CheckedChanged?.Invoke(this, EventArgs.Empty); }
+        set
+        {
+            if (_checked == value) return;
+            _checked = value;
+            if (IsHandleCreated && Visible) _anim.Start(); else { _pos = value ? 1 : 0; Invalidate(); }
+            CheckedChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public ToggleSwitch()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-        Size = new Size(64, 34);
+        SetStyle(ControlStyles.Selectable, true);
+        Size = new Size(40, 20);
         Cursor = Cursors.Hand;
-        _anim.Tick += (_, _) =>
+        _anim = Animator(() =>
         {
-            float target = _checked ? 1 : 0;
-            _pos += Math.Sign(target - _pos) * 0.12f;
-            if (Math.Abs(_pos - target) < 0.12f) { _pos = target; _anim.Stop(); }
-            Invalidate();
-        };
+            _pos = Approach(_pos, _checked ? 1 : 0, 0.25f);
+            return _pos != (_checked ? 1 : 0);
+        });
     }
 
-    protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+    protected override void OnClick(EventArgs e) { Focus(); Checked = !Checked; base.OnClick(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space) Checked = !Checked; base.OnKeyDown(e); }
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Card);
+        g.Clear(ParentBg);
         Theme.Smooth(g);
-        float ease = _pos * _pos * (3 - 2 * _pos);
-        var track = new RectangleF(1, 1, Width - 2, Height - 2);
-        using (var path = Theme.Round(track, track.Height / 2))
-        using (var b = new SolidBrush(Theme.Blend(Theme.Track, Theme.Accent, ease)))
-            g.FillPath(b, path);
+        float t = Theme.Ease(_pos);
+        float dim = Enabled ? 1f : 0.45f;
+        Color F(Color c) => Theme.Blend(ParentBg, c, dim);
 
-        float k = Height - 10;
-        float x = 5 + (Width - 10 - k) * ease;
-        using (var shadow = new SolidBrush(Color.FromArgb(60, 0, 0, 0)))
-            g.FillEllipse(shadow, x, 6.5f, k, k);
-        using (var knob = new SolidBrush(Color.White))
-            g.FillEllipse(knob, x, 5, k, k);
+        var track = new RectangleF(0.75f, 0.75f, Width - 1.5f, Height - 1.5f);
+        using (var path = Theme.Round(track, track.Height / 2))
+        {
+            using (var b = new SolidBrush(F(Theme.Blend(_hover ? Theme.Raised : ParentBg, Theme.Accent, t)))) g.FillPath(b, path);
+            using var pen = new Pen(F(Theme.Blend(_hover ? Theme.Text : Theme.Muted, Theme.Accent, t)), 1f);
+            g.DrawPath(pen, path);
+        }
+
+        float h = Height;
+        float d = h * (0.5f + 0.1f * t + (_hover ? 0.06f : 0f));
+        float cx = h / 2 + (Width - h) * t;
+        using var kb = new SolidBrush(F(Theme.Blend(_hover ? Theme.Text : Theme.Muted, Theme.Bg, t)));
+        g.FillEllipse(kb, cx - d / 2, h / 2 - d / 2, d, d);
     }
 }
 
-/// <summary>Curseur moderne (glisser, molette, flèches).</summary>
-public class ModernSlider : Control
+/// <summary>Curseur (glisser, molette, flèches) avec vumètre optionnel dans la piste.</summary>
+public class ModernSlider : PaintedControl
 {
     private int _value, _max = 100;
     private bool _drag, _hover;
+    private float _level;
 
     public event EventHandler? ValueChanged;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int Maximum { get => _max; set { _max = Math.Max(1, value); Invalidate(); } }
 
-    /// <summary>Remplit la piste en vert jusqu'au curseur (false pour un seuil).</summary>
+    /// <summary>Remplit la piste jusqu'au curseur (false pour un seuil).</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool FillAccent { get; set; } = true;
 
-    private float _level;
-    /// <summary>Niveau live 0..1 affiché dans la piste (vumètre).</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public float Level { get => _level; set { _level = value; Invalidate(); } }
+    public Color AccentColor { get; set; } = Theme.Accent;
 
-    /// <summary>Couleur du vumètre : vert si true (porte ouverte), gris sinon.</summary>
+    /// <summary>Niveau live 0..1 affiché dans la piste (montée rapide, descente douce).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public float Level
+    {
+        get => _level;
+        set
+        {
+            value = Math.Clamp(value, 0f, 1f);
+            float n = value > _level ? value : _level + (value - _level) * 0.25f;
+            if (Math.Abs(n - _level) < 0.002f) return;
+            _level = n; Invalidate();
+        }
+    }
+
+    /// <summary>Vumètre coloré si true (ex. porte ouverte), gris sinon.</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool LevelActive { get; set; }
 
@@ -173,24 +187,24 @@ public class ModernSlider : Control
 
     public ModernSlider()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.UserPaint | ControlStyles.Selectable, true);
+        SetStyle(ControlStyles.Selectable, true);
         Height = 26;
         Cursor = Cursors.Hand;
         TabStop = true;
     }
 
-    private const float Pad = 10;
+    private float Pad => 11 * S;
     private float Usable => Width - Pad * 2;
 
     private void SetFromX(int x) => Value = (int)Math.Round((x - Pad) / Usable * _max);
 
-    protected override void OnMouseDown(MouseEventArgs e) { Focus(); _drag = true; SetFromX(e.X); }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); _drag = true; SetFromX(e.X); Invalidate(); }
     protected override void OnMouseMove(MouseEventArgs e) { if (_drag) SetFromX(e.X); }
-    protected override void OnMouseUp(MouseEventArgs e) => _drag = false;
+    protected override void OnMouseUp(MouseEventArgs e) { _drag = false; Invalidate(); }
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); }
     protected override void OnMouseWheel(MouseEventArgs e) => Value += Math.Sign(e.Delta) * 5;
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
 
     protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right || base.IsInputKey(k);
     protected override void OnKeyDown(KeyEventArgs e)
@@ -203,45 +217,50 @@ public class ModernSlider : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Card);
+        g.Clear(ParentBg);
         Theme.Smooth(g);
-        float cy = Height / 2f, h = 6;
+        float dim = Enabled ? 1f : 0.35f;
+        Color F(Color c) => Theme.Blend(ParentBg, c, dim);
+        float cy = Height / 2f, h = 4 * S;
         float fx = Pad + Usable * _value / _max;
 
         using (var p = Theme.Round(new RectangleF(Pad, cy - h / 2, Usable, h), h / 2))
-        using (var b = new SolidBrush(Theme.Track)) g.FillPath(b, p);
+        using (var b = new SolidBrush(F(Theme.Track))) g.FillPath(b, p);
 
-        // Vumètre optionnel dans la piste
-        if (Level > 0.005f)
+        // Vumètre live, un peu plus épais et translucide derrière la piste
+        if (_level > 0.005f && Enabled)
         {
-            float lw = Usable * Math.Min(1f, Level);
-            using var p = Theme.Round(new RectangleF(Pad, cy - h / 2, lw, h), h / 2);
-            using var b = new SolidBrush(LevelActive ? Theme.Accent : Color.FromArgb(110, 116, 128));
+            float lw = Math.Max(h, Usable * _level), lh = h + 4 * S;
+            using var p = Theme.Round(new RectangleF(Pad, cy - lh / 2, lw, lh), lh / 2);
+            using var b = new SolidBrush(LevelActive ? Theme.Alpha(AccentColor, 0.4f) : Theme.Alpha(Theme.Muted, 0.2f));
             g.FillPath(b, p);
         }
 
         if (FillAccent && fx > Pad + 1)
             using (var p = Theme.Round(new RectangleF(Pad, cy - h / 2, fx - Pad, h), h / 2))
-            using (var b = new SolidBrush(Theme.Accent)) g.FillPath(b, p);
+            using (var b = new SolidBrush(F(AccentColor))) g.FillPath(b, p);
 
         if (Marker > 0 && Marker < _max)
         {
             float mx = Pad + Usable * Marker / _max;
-            using var pen = new Pen(Color.FromArgb(120, Theme.Text), 1.5f);
-            g.DrawLine(pen, mx, cy - 7, mx, cy + 7);
+            using var b = new SolidBrush(F(Theme.Alpha(Theme.Text, 0.4f)));
+            g.FillEllipse(b, mx - 1.5f * S, cy + h / 2 + 4 * S, 3 * S, 3 * S);
         }
 
-        float r = (_hover || _drag || Focused) ? 9 : 8;
-        using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, fx - r, cy - r, r * 2, r * 2);
-        using (var b = new SolidBrush(Theme.Accent)) g.FillEllipse(b, fx - 3.5f, cy - 3.5f, 7, 7);
+        // Pouce : disque blanc, cœur coloré ; un peu plus grand au survol
+        float r = (_hover || _drag || Focused ? 8.5f : 7.5f) * S;
+        using (var b = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillEllipse(b, fx - r, cy - r + 1.5f * S, r * 2, r * 2);
+        using (var b = new SolidBrush(F(Color.White))) g.FillEllipse(b, fx - r, cy - r, r * 2, r * 2);
+        float cr = 3 * S;
+        using (var b = new SolidBrush(F(AccentColor))) g.FillEllipse(b, fx - cr, cy - cr, cr * 2, cr * 2);
     }
 
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
     protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
 }
 
-/// <summary>Pastille de statut (point coloré + texte).</summary>
-public class StatusPill : Control
+/// <summary>Pastille de statut (point coloré + texte court), alignée à droite.</summary>
+public class StatusPill : PaintedControl
 {
     private Color _dot = Theme.Muted;
 
@@ -250,8 +269,7 @@ public class StatusPill : Control
 
     public StatusPill()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        Font = Theme.Ui(9f);
+        Font = Theme.Ui(8.5f);
         ForeColor = Theme.Text;
     }
 
@@ -260,79 +278,237 @@ public class StatusPill : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Bg);
+        g.Clear(ParentBg);
         Theme.Smooth(g);
         var size = TextRenderer.MeasureText(g, Text, Font);
-        float w = Math.Min(Width - 1, size.Width + 30), x = Width - 1 - w;
+        float w = Math.Min(Width - 1, size.Width + 28 * S), x = Width - 1 - w;
         using (var p = Theme.Round(new RectangleF(x, 0.5f, w, Height - 1.5f), (Height - 1) / 2f))
         using (var b = new SolidBrush(Theme.Card))
         using (var pen = new Pen(Theme.Border))
         { g.FillPath(b, p); g.DrawPath(pen, p); }
-        using (var b = new SolidBrush(_dot)) g.FillEllipse(b, x + 11, Height / 2f - 4, 8, 8);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle((int)x + 24, 0, (int)w - 28, Height), ForeColor,
+        using (var b = new SolidBrush(_dot)) g.FillEllipse(b, x + 11 * S, Height / 2f - 3.5f * S, 7 * S, 7 * S);
+        TextRenderer.DrawText(g, Text, Font, new Rectangle((int)(x + 23 * S), 0, (int)(w - 27 * S), Height), ForeColor,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
     }
 }
 
-/// <summary>Petite étiquette arrondie (ex. raccourci clavier).</summary>
-public class Chip : Control
+/// <summary>Raccourci clavier dessiné en touches plates (« Ctrl » « Alt » « M »).</summary>
+public static class Keycaps
 {
-    public Chip()
+    /// <summary>Dessine les touches à (x, y) ; renvoie la largeur totale.</summary>
+    public static float Draw(Graphics g, string shortcut, Font font, float x, float y, float h)
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        Font = Theme.Ui(8.5f);
-        ForeColor = Theme.Muted;
+        float s = g.DpiX / 96f, x0 = x;
+        foreach (var key in shortcut.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            float w = Math.Max(h, g.MeasureString(key, font).Width + 8 * s);
+            var cap = new RectangleF(x, y, w, h);
+            using (var p = Theme.Round(cap, 5 * s))
+            {
+                using (var b = new SolidBrush(Theme.Raised)) g.FillPath(b, p);
+                using var pen = new Pen(Theme.Track);
+                g.DrawPath(pen, p);
+            }
+            Theme.TextA(g, key, font, cap, Theme.Muted, StringAlignment.Center);
+            x += w + 4 * s;
+        }
+        return x - x0 - 4 * s;
+    }
+}
+
+/// <summary>Bouton icône (barre de titre, copier…) avec survol.</summary>
+public class IconButton : PaintedControl
+{
+    private bool _over, _down;
+    private string _glyph = "";
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Glyph { get => _glyph; set { _glyph = value; Invalidate(); } }
+
+    /// <summary>Survol rouge (bouton fermer).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Danger { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color GlyphColor { get; set; } = Theme.Muted;
+
+    public IconButton()
+    {
+        Font = Theme.Icons(10f);
+        Size = new Size(36, 32);
+        Cursor = Cursors.Hand;
     }
 
-    protected override void OnTextChanged(EventArgs e)
+    protected override void OnMouseEnter(EventArgs e) { _over = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _over = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
     {
-        Width = TextRenderer.MeasureText(Text, Font).Width + 18;
-        Invalidate(); base.OnTextChanged(e);
+        var g = e.Graphics;
+        g.Clear(ParentBg);
+        Theme.Smooth(g);
+        if (_over)
+            using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 8 * S))
+            using (var b = new SolidBrush(Danger ? Theme.Error : _down ? Theme.Raised : Theme.Hover))
+                g.FillPath(b, p);
+        var c = _over ? (Danger ? Color.White : Theme.Text) : GlyphColor;
+        Theme.Glyph(g, _glyph, Font, new RectangleF(0, 1, Width, Height), c);
+    }
+}
+
+/// <summary>Petite tuile d'icône neutre ; seule l'icône porte la couleur.</summary>
+public class IconTile : PaintedControl
+{
+    private string _glyph = "";
+    private Color _tint = Theme.Accent;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Glyph { get => _glyph; set { _glyph = value; Invalidate(); } }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color Tint { get => _tint; set { _tint = value; Invalidate(); } }
+
+    public IconTile() { Size = new Size(34, 34); Font = Theme.Icons(12f); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(ParentBg);
+        Theme.Smooth(g);
+        using (var p = Theme.Round(new RectangleF(0, 0, Width, Height), 9 * S))
+        using (var b = new SolidBrush(Theme.Raised))
+            g.FillPath(b, p);
+        Theme.Glyph(g, _glyph, Font, new RectangleF(0, 1, Width, Height), _tint);
+    }
+}
+
+/// <summary>Onglets segmentés avec indicateur qui glisse.</summary>
+public class SegmentedTabs : PaintedControl
+{
+    private readonly List<(string Glyph, string Text)> _items = [];
+    private int _sel, _hoverIdx = -1;
+    private float _x;
+    private readonly System.Windows.Forms.Timer _anim;
+    private readonly Font _iconFont = Theme.Icons(10f);
+
+    public event EventHandler? SelectedIndexChanged;
+
+    public SegmentedTabs()
+    {
+        SetStyle(ControlStyles.Selectable, true);
+        Font = Theme.Semi(9.5f);
+        Height = 40;
+        Cursor = Cursors.Hand;
+        _anim = Animator(() => { _x = Approach(_x, _sel, 0.22f); return _x != _sel; });
+    }
+
+    public void Add(string glyph, string text) { _items.Add((glyph, text)); Invalidate(); }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int SelectedIndex
+    {
+        get => _sel;
+        set
+        {
+            value = Math.Clamp(value, 0, Math.Max(0, _items.Count - 1));
+            if (value == _sel) return;
+            _sel = value; _anim.Start();
+            SelectedIndexChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private float Inset => 4 * S;
+    private float SegW => (Width - 2 * Inset) / Math.Max(1, _items.Count);
+    private int IndexAt(int x) => Math.Clamp((int)((x - Inset) / SegW), 0, _items.Count - 1);
+
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); SelectedIndex = IndexAt(e.X); }
+    protected override void OnMouseMove(MouseEventArgs e) { int i = IndexAt(e.X); if (i != _hoverIdx) { _hoverIdx = i; Invalidate(); } }
+    protected override void OnMouseLeave(EventArgs e) { _hoverIdx = -1; Invalidate(); }
+    protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right || base.IsInputKey(k);
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Left) SelectedIndex--;
+        else if (e.KeyCode == Keys.Right) SelectedIndex++;
+        base.OnKeyDown(e);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Card);
+        g.Clear(ParentBg);
         Theme.Smooth(g);
-        using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 6))
-        using (var b = new SolidBrush(Theme.Track)) g.FillPath(b, p);
-        TextRenderer.DrawText(g, Text, Font, ClientRectangle, ForeColor,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        var outer = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var p = Theme.Round(outer, 11 * S))
+        using (var b = new SolidBrush(Theme.Card))
+        using (var pen = new Pen(Theme.Border))
+        { g.FillPath(b, p); g.DrawPath(pen, p); }
+
+        if (_items.Count == 0) return;
+        float sw = SegW;
+        var ind = new RectangleF(Inset + sw * _x, Inset, sw, Height - 2 * Inset - 1);
+        using (var p = Theme.Round(ind, 8 * S))
+        using (var b = new SolidBrush(Theme.Hover))
+            g.FillPath(b, p);
+
+        for (int i = 0; i < _items.Count; i++)
+        {
+            var (glyph, text) = _items[i];
+            float closeness = 1 - Math.Min(1, Math.Abs(_x - i));
+            var c = Theme.Blend(i == _hoverIdx ? Theme.Text : Theme.Muted, Theme.Text, closeness);
+            float tw = g.MeasureString(text, Font).Width;
+            float iw = 18 * S, total = iw + 4 * S + tw;
+            float x = Inset + sw * i + (sw - total) / 2, cy = Height / 2f;
+            Theme.Glyph(g, glyph, _iconFont, new RectangleF(x, cy - 10 * S, iw, 20 * S), c);
+            Theme.TextA(g, text, Font, new RectangleF(x + iw + 4 * S, 0, tw + 2 * S, Height - 1), c);
+        }
     }
 }
 
-/// <summary>Liste déroulante sombre (dessinée à la main).</summary>
+/// <summary>Liste déroulante sombre à coins arrondis (dessinée à la main).</summary>
 public class DarkCombo : ComboBox
 {
+    private bool _hover;
+    private static readonly Font ChevronFont = Theme.Icons(8f);
+
     public DarkCombo()
     {
         DropDownStyle = ComboBoxStyle.DropDownList;
         DrawMode = DrawMode.OwnerDrawFixed;
         FlatStyle = FlatStyle.Flat;
-        BackColor = Theme.Hover;
+        BackColor = Theme.Raised;
         ForeColor = Theme.Text;
         Font = Theme.Ui(9.5f);
-        ItemHeight = 26;
+        ItemHeight = 30;
+        Cursor = Cursors.Hand;
     }
 
-    // Redessine la bordure et la flèche (sinon Windows les dessine en clair)
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnDropDownClosed(EventArgs e) { Invalidate(); base.OnDropDownClosed(e); }
+
+    // Redessine bordure arrondie et chevron par-dessus le rendu Windows
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
         if (m.Msg != 0x000F) return; // WM_PAINT
         using var g = Graphics.FromHwnd(Handle);
         Theme.Smooth(g);
-        int bw = SystemInformation.VerticalScrollBarWidth + 4;
+        float s = DeviceDpi / 96f;
+        int bw = (int)(30 * s);
         var arrow = new Rectangle(Width - bw - 1, 1, bw, Height - 2);
-        using (var b = new SolidBrush(Theme.Hover)) g.FillRectangle(b, arrow);
-        float cx = arrow.X + arrow.Width / 2f, cy = Height / 2f;
-        using (var pen = new Pen(Theme.Muted, 1.6f))
-            g.DrawLines(pen, [new PointF(cx - 4, cy - 2), new PointF(cx, cy + 2), new PointF(cx + 4, cy - 2)]);
-        using (var pen = new Pen(Focused || DroppedDown ? Theme.Accent : Theme.Border))
-            g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
-        using (var pen = new Pen(Theme.Hover, 2))
-            g.DrawRectangle(pen, 2, 2, Width - bw - 5, Height - 5);
+        using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, arrow);
+        Theme.Glyph(g, Glyphs.ChevronDown, ChevronFont, arrow, _hover || DroppedDown ? Theme.Text : Theme.Muted);
+
+        var parentBg = Parent?.BackColor ?? Theme.Card;
+        using var corners = new GraphicsPath { FillMode = FillMode.Alternate };
+        corners.AddRectangle(new RectangleF(-1, -1, Width + 2, Height + 2));
+        using var inner = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8 * s);
+        corners.AddPath(inner, false);
+        using (var b = new SolidBrush(parentBg)) g.FillPath(b, corners);
+        using var pen = new Pen(Focused || DroppedDown ? Theme.Muted : _hover ? Theme.Faint : Theme.Border, 1f);
+        g.DrawPath(pen, inner);
     }
 
     private static readonly Font DetailFont = Theme.Ui(8.5f);
@@ -343,9 +519,9 @@ public class DarkCombo : ComboBox
         bool edit = (e.State & DrawItemState.ComboBoxEdit) != 0;
         bool sel = (e.State & DrawItemState.Selected) != 0 && !edit;
         var g = e.Graphics;
-        using (var b = new SolidBrush(sel ? Theme.Track : Theme.Hover)) g.FillRectangle(b, e.Bounds);
-        var r = e.Bounds; r.X += 8; r.Width -= 8;
-        if (edit) r.Width -= SystemInformation.VerticalScrollBarWidth + 4; // la flèche recouvre la droite
+        using (var b = new SolidBrush(sel ? Theme.Hover : Theme.Raised)) g.FillRectangle(b, e.Bounds);
+        var r = e.Bounds; r.X += 10; r.Width -= 12;
+        if (edit) r.Width -= (int)(30 * DeviceDpi / 96f); // le chevron recouvre la droite
 
         if (Items[e.Index] is not IComboRow row)
         {
@@ -359,8 +535,6 @@ public class DarkCombo : ComboBox
         {
             Theme.Smooth(g);
             float cy = r.Y + r.Height / 2f;
-            if (row.Glow)
-                using (var halo = new SolidBrush(Color.FromArgb(60, dot))) g.FillEllipse(halo, r.X - 2, cy - 6, 12, 12);
             using (var b = new SolidBrush(dot)) g.FillEllipse(b, r.X + 1, cy - 3.5f, 7, 7);
             g.SmoothingMode = SmoothingMode.None;
         }
@@ -393,22 +567,25 @@ public interface IComboRow
     bool Dim { get; }
 }
 
-/// <summary>Petit vumètre horizontal (niveau 0-1), vert quand <see cref="Active"/>.</summary>
-public class LevelBar : Control
+/// <summary>Vumètre horizontal segmenté (niveau 0-1), coloré quand <see cref="Active"/>.</summary>
+public class LevelBar : PaintedControl
 {
-    private float _level, _shown;
-    private bool _active;
-    private readonly System.Windows.Forms.Timer _anim = new() { Interval = 16 };
+    private float _level, _shown, _peak;
+    private int _peakHold;
+    private readonly System.Windows.Forms.Timer _anim;
 
     public LevelBar()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-        _anim.Tick += (_, _) =>
+        _anim = Animator(() =>
         {
-            // Montée rapide, descente douce (comme un vrai vumètre)
+            // Montée rapide, descente douce (comme un vrai vumètre), avec crête qui retombe
             _shown += (_level - _shown) * (_level > _shown ? 0.6f : 0.15f);
-            Invalidate();
-        };
+            if (_shown >= _peak) { _peak = _shown; _peakHold = 40; }
+            else if (_peakHold > 0) _peakHold--;
+            else _peak = Math.Max(_shown, _peak - 0.01f);
+            return Visible;
+        });
+        VisibleChanged += (_, _) => { if (Visible) _anim.Start(); };
         _anim.Start();
     }
 
@@ -416,27 +593,28 @@ public class LevelBar : Control
     public float Level { get => _level; set => _level = Math.Clamp(value, 0f, 1f); }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    public bool Active { get => _active; set => _active = value; }
+    public bool Active { get; set; }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Color ActiveColor { get; set; } = Theme.Voice;
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(Parent?.BackColor ?? Theme.Card);
+        g.Clear(ParentBg);
         Theme.Smooth(g);
-        var track = new RectangleF(0, 0, Width - 1, Height - 1);
-        using (var p = Theme.Round(track, Height / 2f)) using (var b = new SolidBrush(Theme.Track)) g.FillPath(b, p);
-        float w = (Width - 1) * _shown;
-        if (w < 1) return;
-        using var fp = Theme.Round(new RectangleF(0, 0, w, Height - 1), Height / 2f);
-        using var fb = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(w, 2), Height),
-            _active ? Theme.Blend(Theme.Accent, Theme.Card, 0.35f) : Theme.Track, _active ? Theme.Accent : Theme.Muted, 0f);
-        g.FillPath(fb, fp);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) _anim.Dispose();
-        base.Dispose(disposing);
+        float seg = 4 * S, gap = 2 * S;
+        int n = (int)((Width + gap) / (seg + gap));
+        int lit = (int)Math.Round(n * _shown), peak = (int)Math.Round(n * _peak) - 1;
+        for (int i = 0; i < n; i++)
+        {
+            Color c = i < lit ? (Active ? ActiveColor : Theme.Faint)
+                    : i == peak && peak > 0 ? (Active ? ActiveColor : Theme.Muted)
+                    : Theme.Track;
+            using var b = new SolidBrush(c);
+            using var p = Theme.Round(new RectangleF(i * (seg + gap), 0, seg, Height), 1.5f * S);
+            g.FillPath(b, p);
+        }
     }
 }
 
@@ -448,8 +626,11 @@ public class DarkMenuColors : ProfessionalColorTable
     public override Color ImageMarginGradientMiddle => Theme.Card;
     public override Color ImageMarginGradientEnd => Theme.Card;
     public override Color MenuBorder => Theme.Border;
-    public override Color MenuItemBorder => Theme.Track;
-    public override Color MenuItemSelected => Theme.Track;
+    public override Color MenuItemBorder => Theme.Raised;
+    public override Color MenuItemSelected => Theme.Raised;
     public override Color SeparatorDark => Theme.Border;
     public override Color SeparatorLight => Theme.Border;
+    public override Color CheckBackground => Theme.Raised;
+    public override Color CheckSelectedBackground => Theme.Hover;
+    public override Color CheckPressedBackground => Theme.Hover;
 }

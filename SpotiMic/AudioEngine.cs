@@ -19,6 +19,7 @@ public sealed class AudioEngine : IDisposable
     private BufferedWaveProvider? _spotifyBuffer;
     private GainSampleProvider? _micGain;
     private GainSampleProvider? _musicGain;
+    private LevelMeter? _musicMeter;
     private MixingSampleProvider? _mixer;
     private WaveFormat? _format;
     private int _spotifyPid;
@@ -59,6 +60,9 @@ public sealed class AudioEngine : IDisposable
         v.GateEnabled = _gate;
         v.GateThresholdDb = _gateDb;
     }
+
+    /// <summary>Niveau de la musique de Spotify (avant le volume et le toggle) — lu par l'UI pour le visualiseur.</summary>
+    public float MusicLevelDb => _musicMeter?.LevelDb ?? -90f;
 
     public event Action<string>? StatusChanged;
     public bool IsRunning => _output != null;
@@ -146,7 +150,8 @@ public sealed class AudioEngine : IDisposable
 
         // Musique (alimentée quand Spotify est attaché)
         _spotifyBuffer = NewBuffer();
-        _musicGain = new GainSampleProvider(_spotifyBuffer.ToSampleProvider(), _musicEnabled ? _musicVolume : 0f);
+        _musicMeter = new LevelMeter(_spotifyBuffer.ToSampleProvider());
+        _musicGain = new GainSampleProvider(_musicMeter, _musicEnabled ? _musicVolume : 0f);
         _mixer.AddMixerInput(_musicGain);
 
         _output = new WasapiPlayerBuilder().WithDevice(outDev).WithSharedMode().WithEventSync().WithLatency(30).Build();
@@ -256,6 +261,7 @@ public sealed class AudioEngine : IDisposable
             _output = null;
             Denoiser?.Dispose(); // après l'arrêt de la sortie : plus aucune lecture en cours
             Denoiser = null;
+            _musicMeter = null;
             MicId = OutputId = null;
         }
     }
@@ -331,6 +337,22 @@ public sealed class SoftLimiter(ISampleProvider source) : ISampleProvider
                 buffer[i] = MathF.CopySign(y, x);
             }
         }
+        return n;
+    }
+}
+
+/// <summary>Mesure le niveau RMS (dBFS) du signal qui le traverse, sans le modifier.</summary>
+public sealed class LevelMeter(ISampleProvider source) : ISampleProvider
+{
+    public volatile float LevelDb = -90f;
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(Span<float> buffer)
+    {
+        int n = source.Read(buffer);
+        float sum = 0;
+        for (int i = 0; i < n; i++) sum += buffer[i] * buffer[i];
+        LevelDb = n > 0 ? VoiceProcessor.LinToDb(MathF.Sqrt(sum / n)) : -90f;
         return n;
     }
 }

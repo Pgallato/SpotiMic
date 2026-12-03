@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using SpotiMic.UI;
@@ -10,18 +11,18 @@ public sealed class MainForm : Form
     private readonly Settings _settings = Settings.Load();
     private readonly AudioEngine _engine = new();
     private readonly NotifyIcon _tray = new();
-    private readonly Icon _iconOn = MakeIcon(Theme.Accent);
-    private readonly Icon _iconOff = MakeIcon(Color.FromArgb(110, 116, 128));
+    private readonly Icon _iconOn = MakeIcon(true);
+    private readonly Icon _iconOff = MakeIcon(false);
+    private readonly ToolTip _tips = new() { InitialDelay = 400 };
 
-    private readonly Card _mainCard = new();
-    private readonly ToggleSwitch _toggle = new();
-    private readonly Label _toggleTitle = new();
-    private readonly Label _toggleSub = new();
+    private readonly HeroCard _hero = new();
     private readonly StatusPill _status = new();
     private readonly ModernSlider _musicVol = new();
     private readonly ModernSlider _micVol = new();
     private readonly Label _musicPct = new();
     private readonly Label _micPct = new();
+    private readonly SegmentedTabs _tabs = new();
+    private readonly List<Panel> _pages = [];
     private readonly DarkCombo _defaultCombo = new();
     private readonly DarkCombo _micCombo = new();
     private readonly LevelBar _micLevel = new();
@@ -30,6 +31,7 @@ public sealed class MainForm : Form
     private readonly ModernSlider _gateSlider = new();
     private readonly Label _gateSub = new();
     private readonly Label _discordHint = new();
+    private readonly IconButton _copyBtn = new();
     private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 2000 };
     private string _deviceSig = "";
     private string? _lastDefaultTarget; // pour détecter le retour du micro par défaut
@@ -43,7 +45,9 @@ public sealed class MainForm : Form
     private bool _quitting;
     private bool _loading = true;
     private const int HotkeyId = 0xB00B;
-    private const int W = 420, M = 20, CW = W - 2 * M;
+    // Mise en page en pixels logiques (96 dpi), mise à l'échelle ensuite
+    private const int W = 440, H = 798, M = 16, CW = W - 2 * M, TitleH = 52;
+    private const int PagesY = 482;
 
     /// <summary>Ligne d'une liste de micros : pastille d'état + nom + détail (« utilisé », « vu il y a 2 h »…).</summary>
     private sealed record MicRow(string Id, string Title, string? Detail, Color? Dot,
@@ -54,166 +58,33 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        SuspendLayout();
         Text = "SpotiMic";
-        FormBorderStyle = FormBorderStyle.FixedSingle;
+        FormBorderStyle = FormBorderStyle.FixedSingle; // cadre retiré dans WndProc (garde ombre, coins arrondis, animations)
         MaximizeBox = false;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(W, 854);
-        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.None;
+        ClientSize = new Size(W, H);
+        StartPosition = FormStartPosition.Manual;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.Ui(9.5f);
         DoubleBuffered = true;
         Icon = _iconOff;
 
-        // ---- En-tête ----
-        var title = new Label { Text = "SpotiMic", Font = Theme.Display(17f), ForeColor = Theme.Text, AutoSize = true, Location = new Point(M - 2, 10) };
-        var subtitle = new Label { Text = "Ta musique, dans ton micro", Font = Theme.Ui(9f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(M, 54) };
-        _status.SetBounds(W - M - 190, 22, 190, 28);
-        _status.Text = "Démarrage…";
+        BuildTitleBar();
+        BuildHero();
+        BuildMix();
+        BuildTabs();
+        BuildVoicePage();
+        BuildMicsPage();
+        BuildSettingsPage();
 
-        // ---- Carte principale : toggle ----
-        _mainCard.SetBounds(M, 82, CW, 112);
-        _toggleTitle.Set("Musique désactivée", Theme.Display(13f), Theme.Text, 20, 20);
-        _toggleSub.Set("Seule ta voix est envoyée", Theme.Ui(9f), Theme.Muted, 20, 48);
-        _toggle.Location = new Point(CW - 20 - 64, 26);
-        _toggle.CheckedChanged += (_, _) => ApplyToggle(_toggle.Checked);
-        var chip = new Chip { Text = $"⌨  {_settings.Hotkey}", Location = new Point(20, 76), Height = 22 };
-        // Lancer avec Windows (en fond, sans fenêtre) — l'état vient du registre, pas de settings.json
-        _startupSwitch.Size = new Size(36, 20);
-        _startupSwitch.Location = new Point(CW - 20 - 36, 77);
-        _startupSwitch.Checked = !Program.Preview && StartupManager.IsEnabled(StartupName, Application.ExecutablePath);
-        var lStartup = new Label().Set("Lancer avec Windows", Theme.Ui(8.5f), Theme.Muted, 0, 78);
-        lStartup.Left = _startupSwitch.Left - 8 - lStartup.PreferredWidth;
-        _startupSwitch.CheckedChanged += (_, _) => SetStartup(_startupSwitch.Checked);
-        _mainCard.Controls.AddRange([_toggleTitle, _toggleSub, _toggle, chip, lStartup, _startupSwitch]);
-        _mainCard.Click += (_, _) => _toggle.Checked = !_toggle.Checked;
+        float s = DeviceDpi / 96f;
+        if (Math.Abs(s - 1) > 0.01f) Scale(new SizeF(s, s));
+        ResumeLayout(false);
 
-        // ---- Carte volumes ----
-        var volCard = new Card();
-        volCard.SetBounds(M, 206, CW, 156);
-        var volHead = new Label().Set("VOLUMES", Theme.Ui(8f, FontStyle.Bold), Theme.Muted, 20, 16);
-        var lMusic = new Label().Set("Musique envoyée", Theme.Ui(9.5f), Theme.Text, 20, 42);
-        _musicPct.SetRight(CW - 20, 42);
-        _musicVol.SetBounds(10, 64, CW - 20, 26);
-        _musicVol.Maximum = 200; _musicVol.Marker = 100;
-        _musicVol.Value = Math.Clamp(_settings.MusicVolume, 0, 200);
-        _musicVol.ValueChanged += (_, _) =>
-        {
-            _settings.MusicVolume = _musicVol.Value;
-            _settings.Save();
-            UpdatePct();
-            _engine.SetMusicVolume(_musicVol.Value / 100f);
-        };
-        var lMic = new Label().Set("Ta voix", Theme.Ui(9.5f), Theme.Text, 20, 96);
-        _micPct.SetRight(CW - 20, 96);
-        _micVol.SetBounds(10, 118, CW - 20, 26);
-        _micVol.Maximum = 150; _micVol.Marker = 100;
-        _micVol.Value = Math.Clamp(_settings.MicVolume, 0, 150);
-        _micVol.ValueChanged += (_, _) =>
-        {
-            _settings.MicVolume = _micVol.Value;
-            _settings.Save();
-            UpdatePct();
-            _engine.SetMicVolume(_micVol.Value / 100f);
-        };
-        volCard.Controls.AddRange([volHead, lMusic, _musicPct, _musicVol, lMic, _micPct, _micVol]);
-        UpdatePct();
-
-        // ---- Carte voix : gain auto + porte de bruit ----
-        var voiceCard = new Card();
-        voiceCard.SetBounds(M, 378, CW, 252);
-        var voiceHead = new Label().Set("TA VOIX", Theme.Ui(8f, FontStyle.Bold), Theme.Muted, 20, 16);
-        var lAgc = new Label().Set("Gain automatique", Theme.Ui(9.5f), Theme.Text, 20, 40);
-        var sAgc = new Label().Set("Remonte et stabilise ta voix", Theme.Ui(8.5f), Theme.Muted, 20, 60);
-        _agcSwitch.Size = new Size(44, 24);
-        _agcSwitch.Location = new Point(CW - 20 - 44, 46);
-        _agcSwitch.Checked = _settings.VoiceAgc;
-        // Anti-bruits IA (RNNoise) : la jauge montre la probabilité de voix, le curseur la sévérité
-        var lDen = new Label().Set("Anti-bruits (IA)", Theme.Ui(9.5f), Theme.Text, 20, 90);
-        _denSub.Set("", Theme.Ui(8.5f), Theme.Muted, 20, 110);
-        _denSwitch.Size = new Size(44, 24);
-        _denSwitch.Location = new Point(CW - 20 - 44, 96);
-        _denSwitch.Checked = _settings.VoiceDenoise;
-        _denSlider.SetBounds(10, 134, CW - 20, 26);
-        _denSlider.Maximum = 95;
-        _denSlider.FillAccent = false;
-        _denSlider.Value = Math.Clamp(_settings.DenoiseStrictness, 0, 95);
-        var lGate = new Label().Set("Porte de bruit", Theme.Ui(9.5f), Theme.Text, 20, 168);
-        _gateSub.Set("", Theme.Ui(8.5f), Theme.Muted, 20, 188);
-        _gateSwitch.Size = new Size(44, 24);
-        _gateSwitch.Location = new Point(CW - 20 - 44, 174);
-        _gateSwitch.Checked = _settings.VoiceGate;
-        _gateSlider.SetBounds(10, 212, CW - 20, 26);
-        _gateSlider.Maximum = 50; // -70 dB … -20 dB
-        _gateSlider.FillAccent = false;
-        _gateSlider.Value = Math.Clamp(_settings.GateThresholdDb, -70, -20) + 70;
-        _agcSwitch.CheckedChanged += (_, _) => VoiceChanged();
-        _gateSwitch.CheckedChanged += (_, _) => VoiceChanged();
-        _gateSlider.ValueChanged += (_, _) => VoiceChanged();
-        _denSwitch.CheckedChanged += (_, _) => VoiceChanged();
-        _denSlider.ValueChanged += (_, _) => VoiceChanged();
-        voiceCard.Controls.AddRange([voiceHead, lAgc, sAgc, _agcSwitch, lDen, _denSub, _denSwitch, _denSlider,
-                                     lGate, _gateSub, _gateSwitch, _gateSlider]);
-        UpdateGateLabel();
-
-        _meterTimer.Tick += (_, _) =>
-        {
-            if (!Visible) return;
-            if (_engine.Voice is { } v)
-            {
-                _gateSlider.LevelActive = v.GateOpen;
-                _gateSlider.Level = Math.Clamp((v.LevelDb + 70f) / 50f, 0f, 1f);
-                // Vumètre du micro : vert quand ta voix passe vraiment (porte + anti-bruits ouverts)
-                _micLevel.Level = Math.Clamp((v.LevelDb + 70f) / 60f, 0f, 1f);
-                _micLevel.Active = v.GateOpen && (_engine.Denoiser is not { } dn || !_denSwitch.Checked || dn.VoiceGateOpen);
-            }
-            else _micLevel.Level = 0;
-            if (_engine.Denoiser is { } d)
-            {
-                float p = d.VoiceProbability;
-                _denSlider.Level = Math.Clamp(p / 0.95f, 0f, 1f);
-                _denSlider.LevelActive = _denSwitch.Checked && d.VoiceGateOpen;
-            }
-        };
+        _meterTimer.Tick += (_, _) => UpdateMeters();
         _meterTimer.Start();
-
-        // ---- Carte périphériques ----
-        var devCard = new Card();
-        devCard.SetBounds(M, 642, CW, 196);
-        var devHead = new Label().Set("MICROS", Theme.Ui(8f, FontStyle.Bold), Theme.Muted, 20, 16);
-        var lDef = new Label().Set("Micro par défaut", Theme.Ui(9f), Theme.Muted, 20, 38);
-        var sDef = new Label().Set("· repris dès qu'il est branché", Theme.Ui(8f), Theme.Blend(Theme.Muted, Theme.Card, 0.35f), 0, 39);
-        sDef.Left = 20 + lDef.PreferredWidth + 2;
-        _defaultCombo.SetBounds(20, 60, CW - 40, 28);
-        var lNow = new Label().Set("Utilisé maintenant", Theme.Ui(9f), Theme.Muted, 20, 98);
-        _micCombo.SetBounds(20, 120, CW - 40, 28);
-        _micLevel.SetBounds(21, 152, CW - 42, 4);
-        _defaultCombo.SelectedIndexChanged += (_, _) => DefaultMicChanged();
-        _micCombo.SelectedIndexChanged += (_, _) => CurrentMicChanged();
-        // Clic droit sur la liste « par défaut » : oublier un micro de l'historique (sauf celui utilisé)
-        var forget = new ContextMenuStrip
-        {
-            Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()),
-            ForeColor = Theme.Text, Font = Theme.Ui(9.5f), ShowImageMargin = false,
-        };
-        forget.Opening += (_, e) =>
-        {
-            forget.Items.Clear();
-            foreach (var k in _settings.KnownMics.Where(k => k.Id != _settings.MicDeviceId).OrderByDescending(k => k.LastSeen))
-            {
-                string id = k.Id;
-                var it = forget.Items.Add($"Oublier « {k.Name} »", null, (_, _) => ForgetMic(id));
-                it.ForeColor = Theme.Text; it.Padding = new Padding(6, 4, 6, 4);
-            }
-            e.Cancel = forget.Items.Count == 0;
-        };
-        _defaultCombo.ContextMenuStrip = forget;
-        var lDiscord = new Label().Set("Discord :", Theme.Ui(8.5f), Theme.Muted, 20, 168);
-        _discordHint.Set("", Theme.Ui(8f, FontStyle.Bold), Theme.Accent, 20 + lDiscord.PreferredWidth, 169);
-        devCard.Controls.AddRange([devHead, lDef, sDef, _defaultCombo, lNow, _micCombo, _micLevel, lDiscord, _discordHint]);
-
-        Controls.AddRange([title, subtitle, _status, _mainCard, volCard, voiceCard, devCard]);
 
         // ---- Barre des tâches ----
         var menu = new ContextMenuStrip
@@ -251,6 +122,313 @@ public sealed class MainForm : Form
             try { StartupManager.Repair(StartupName, Application.ExecutablePath); } catch { }
             ListenForShowSignal();
         }
+    }
+
+    // ---------- Construction de l'interface ----------
+
+    private void BuildTitleBar()
+    {
+        var close = new IconButton { Glyph = Glyphs.Close, Danger = true, Location = new Point(W - 8 - 40, 10), Size = new Size(40, 32) };
+        var min = new IconButton { Glyph = Glyphs.Minimize, Location = new Point(close.Left - 40, 10), Size = new Size(40, 32) };
+        close.Click += (_, _) => Close();
+        min.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        _tips.SetToolTip(close, "Réduire près de l'horloge (SpotiMic reste actif)");
+        _tips.SetToolTip(min, "Réduire");
+        _status.SetBounds(140, 13, min.Left - 8 - 140, 26);
+        _status.Text = "Démarrage…";
+        Controls.AddRange([close, min, _status]);
+    }
+
+    private void BuildHero()
+    {
+        _hero.SetBounds(M, 56, CW, 214);
+        _hero.Hotkey = _settings.Hotkey;
+        _hero.ToggleRequested += (_, _) => Toggle();
+        Controls.Add(_hero);
+    }
+
+    private void BuildMix()
+    {
+        var card = new Card();
+        card.SetBounds(M, 282, CW, 136);
+
+        void VolumeRow(int y, string glyph, Color tint, string title, ModernSlider slider, Label pct)
+        {
+            var tile = new IconTile { Glyph = glyph, Tint = tint, Location = new Point(16, y + 13) };
+            var l = new Label().Set(title, Theme.Semi(10f), Theme.Text, 62, y + 6);
+            pct.SetRight(CW - 18, y + 6);
+            slider.SetBounds(52, y + 28, CW - 52 - 8, 28);
+            slider.AccentColor = tint;
+            card.Controls.AddRange([tile, l, pct, slider]);
+        }
+
+        VolumeRow(8, Glyphs.Music, Theme.Accent, "Musique envoyée", _musicVol, _musicPct);
+        VolumeRow(70, Glyphs.Mic, Theme.Voice, "Ta voix", _micVol, _micPct);
+
+        _musicVol.Maximum = 200; _musicVol.Marker = 100;
+        _musicVol.Value = Math.Clamp(_settings.MusicVolume, 0, 200);
+        _musicVol.ValueChanged += (_, _) =>
+        {
+            _settings.MusicVolume = _musicVol.Value;
+            _settings.Save();
+            UpdatePct();
+            _engine.SetMusicVolume(_musicVol.Value / 100f);
+        };
+        _micVol.Maximum = 150; _micVol.Marker = 100;
+        _micVol.Value = Math.Clamp(_settings.MicVolume, 0, 150);
+        _micVol.ValueChanged += (_, _) =>
+        {
+            _settings.MicVolume = _micVol.Value;
+            _settings.Save();
+            UpdatePct();
+            _engine.SetMicVolume(_micVol.Value / 100f);
+        };
+        Controls.Add(card);
+        UpdatePct();
+    }
+
+    private void BuildTabs()
+    {
+        _tabs.SetBounds(M, 430, CW, 40);
+        _tabs.Add(Glyphs.Equalizer, "Voix");
+        _tabs.Add(Glyphs.Mic, "Micros");
+        _tabs.Add(Glyphs.Headset, "Discord");
+        _tabs.SelectedIndexChanged += (_, _) => ShowPage(_tabs.SelectedIndex);
+        Controls.Add(_tabs);
+    }
+
+    private Panel NewPage()
+    {
+        var p = new Panel { BackColor = Theme.Bg, Visible = _pages.Count == 0 };
+        p.SetBounds(M, PagesY, CW, H - PagesY - M);
+        _pages.Add(p);
+        Controls.Add(p);
+        return p;
+    }
+
+    private void ShowPage(int i)
+    {
+        SuspendLayout();
+        for (int k = 0; k < _pages.Count; k++) _pages[k].Visible = k == i;
+        ResumeLayout();
+    }
+
+    /// <summary>Ligne de réglage : tuile d'icône, titre, sous-titre, contrôle à droite.</summary>
+    private static void SettingRow(Control card, int y, string glyph, Color tint, string title, Label sub, string subText,
+                                   Control? right)
+    {
+        var tile = new IconTile { Glyph = glyph, Tint = tint, Location = new Point(16, y + 3) };
+        var l = new Label().Set(title, Theme.Semi(10f), Theme.Text, 62, y);
+        sub.Set(subText, Theme.Ui(8.5f), Theme.Muted, 62, y + 21);
+        card.Controls.AddRange([tile, l, sub]);
+        if (right != null)
+        {
+            right.Location = new Point(CW - 16 - right.Width, y + 10);
+            card.Controls.Add(right);
+        }
+    }
+
+    private static Separator Sep(int y) { var s = new Separator(); s.SetBounds(16, y, CW - 32, 1); return s; }
+
+    private void BuildVoicePage()
+    {
+        var page = NewPage();
+        var card = new Card();
+        card.SetBounds(0, 0, CW, 258);
+
+        _agcSwitch.Checked = _settings.VoiceAgc;
+        SettingRow(card, 16, Glyphs.Volume, Theme.Voice, "Gain automatique", new Label(),
+                   "Remonte et stabilise ta voix", _agcSwitch);
+        card.Controls.Add(Sep(66));
+
+        // Anti-bruits IA (RNNoise) : la jauge montre la probabilité de voix, le curseur la sévérité
+        _denSwitch.Checked = _settings.VoiceDenoise;
+        SettingRow(card, 80, Glyphs.Robot, Theme.Voice, "Anti-bruits (IA)", _denSub, "", _denSwitch);
+        _denSlider.SetBounds(52, 124, CW - 52 - 8, 28);
+        _denSlider.Maximum = 95;
+        _denSlider.FillAccent = false;
+        _denSlider.AccentColor = Theme.Voice;
+        _denSlider.Value = Math.Clamp(_settings.DenoiseStrictness, 0, 95);
+        card.Controls.Add(_denSlider);
+        _tips.SetToolTip(_denSlider, "Sévérité : plus à droite = coupe plus de bruits, mais exige une voix plus nette.\nLa jauge montre la probabilité de voix détectée.");
+        card.Controls.Add(Sep(164));
+
+        _gateSwitch.Checked = _settings.VoiceGate;
+        SettingRow(card, 178, Glyphs.Filter, Theme.Voice, "Porte de bruit", _gateSub, "", _gateSwitch);
+        _gateSlider.SetBounds(52, 222, CW - 52 - 8, 28);
+        _gateSlider.Maximum = 50; // -70 dB … -20 dB
+        _gateSlider.FillAccent = false;
+        _gateSlider.AccentColor = Theme.Voice;
+        _gateSlider.Value = Math.Clamp(_settings.GateThresholdDb, -70, -20) + 70;
+        card.Controls.Add(_gateSlider);
+        _tips.SetToolTip(_gateSlider, "Seuil : place-le juste au-dessus du bruit de fond.\nLa jauge montre ton niveau ; bleue quand ta voix passe.");
+
+        _agcSwitch.CheckedChanged += (_, _) => VoiceChanged();
+        _gateSwitch.CheckedChanged += (_, _) => VoiceChanged();
+        _gateSlider.ValueChanged += (_, _) => VoiceChanged();
+        _denSwitch.CheckedChanged += (_, _) => VoiceChanged();
+        _denSlider.ValueChanged += (_, _) => VoiceChanged();
+        page.Controls.Add(card);
+        UpdateGateLabel();
+    }
+
+    private void BuildMicsPage()
+    {
+        var page = NewPage();
+        var card = new Card();
+        card.SetBounds(0, 0, CW, 262);
+
+        SettingRow(card, 16, Glyphs.Mic, Theme.Voice, "Micro par défaut", new Label(),
+                   "Repris automatiquement dès qu'il est branché", null);
+        _defaultCombo.SetBounds(16, 64, CW - 32, 36);
+        SettingRow(card, 118, Glyphs.Sync, Theme.Voice, "Utilisé maintenant", new Label(),
+                   "Change tout de suite le micro envoyé", null);
+        _micCombo.SetBounds(16, 166, CW - 32, 36);
+        _micLevel.SetBounds(17, 210, CW - 34, 6);
+        _defaultCombo.SelectedIndexChanged += (_, _) => DefaultMicChanged();
+        _micCombo.SelectedIndexChanged += (_, _) => CurrentMicChanged();
+
+        // Clic droit sur la liste « par défaut » : oublier un micro de l'historique (sauf celui utilisé)
+        var forget = new ContextMenuStrip
+        {
+            Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()),
+            ForeColor = Theme.Text, Font = Theme.Ui(9.5f), ShowImageMargin = false,
+        };
+        forget.Opening += (_, e) =>
+        {
+            forget.Items.Clear();
+            foreach (var k in _settings.KnownMics.Where(k => k.Id != _settings.MicDeviceId).OrderByDescending(k => k.LastSeen))
+            {
+                string id = k.Id;
+                var it = forget.Items.Add($"Oublier « {k.Name} »", null, (_, _) => ForgetMic(id));
+                it.ForeColor = Theme.Text; it.Padding = new Padding(6, 4, 6, 4);
+            }
+            e.Cancel = forget.Items.Count == 0;
+        };
+        _defaultCombo.ContextMenuStrip = forget;
+
+        var hint = new Label().Set("Clic droit sur « Micro par défaut » pour oublier un ancien micro.",
+                                   Theme.Ui(8f), Theme.Faint, 16, 230);
+        card.Controls.AddRange([_defaultCombo, _micCombo, _micLevel, hint]);
+        page.Controls.Add(card);
+    }
+
+    private void BuildSettingsPage()
+    {
+        var page = NewPage();
+        var card = new Card();
+        card.SetBounds(0, 0, CW, 216);
+        SettingRow(card, 16, Glyphs.Headset, Theme.Accent, "Dans Discord", new Label(),
+                   "Paramètres → Voix et vidéo", null);
+
+        var lIn = new Label().Set("Périphérique d'entrée", Theme.Ui(8.5f), Theme.Muted, 16, 62);
+        var field = new Card { BackColor = Theme.Raised, Radius = 8, BorderColor = Theme.Raised };
+        field.SetBounds(16, 82, CW - 32, 38);
+        _discordHint.Set("", Theme.Semi(9.5f), Theme.Accent, 12, 10);
+        _discordHint.BackColor = Theme.Raised;
+        _discordHint.AutoSize = false;
+        _discordHint.AutoEllipsis = true;
+        _discordHint.SetBounds(12, 9, field.Width - 12 - 40, 20);
+        _copyBtn.Glyph = Glyphs.Copy;
+        _copyBtn.SetBounds(field.Width - 4 - 32, 3, 32, 32);
+        _tips.SetToolTip(_copyBtn, "Copier le nom");
+        _copyBtn.Click += (_, _) => CopyCableName();
+        field.Controls.AddRange([_discordHint, _copyBtn]);
+        card.Controls.AddRange([lIn, field]);
+
+        string[] steps =
+        [
+            "Suppression du bruit (Krisp) : désactivée",
+            "Annulation d'écho et gain automatique : désactivés",
+            "Sensibilité d'entrée : manuelle, seuil bas",
+        ];
+        for (int i = 0; i < steps.Length; i++)
+        {
+            int y = 134 + i * 24;
+            var n = new Label().Set($"{i + 1}.", Theme.Semi(8.5f), Theme.Faint, 16, y);
+            var l = new Label().Set(steps[i], Theme.Ui(8.5f), Theme.Muted, 34, y);
+            card.Controls.AddRange([n, l]);
+        }
+        page.Controls.Add(card);
+
+        var app = new Card();
+        app.SetBounds(0, 228, CW, 66);
+        // Lancer avec Windows (en fond, sans fenêtre) — l'état vient du registre, pas de settings.json
+        _startupSwitch.Checked = !Program.Preview && StartupManager.IsEnabled(StartupName, Application.ExecutablePath);
+        _startupSwitch.CheckedChanged += (_, _) => SetStartup(_startupSwitch.Checked);
+        SettingRow(app, 14, Glyphs.Power, Theme.Accent, "Lancer avec Windows", new Label(),
+                   "En fond, juste l'icône près de l'horloge", _startupSwitch);
+        page.Controls.Add(app);
+    }
+
+    private readonly System.Windows.Forms.Timer _copiedTimer = new() { Interval = 1600 };
+
+    private void CopyCableName()
+    {
+        if (string.IsNullOrEmpty(_discordHint.Text) || _discordHint.Text == "câble introuvable") return;
+        try { Clipboard.SetText(_discordHint.Text); } catch { return; }
+        _copyBtn.Glyph = Glyphs.Check;
+        _copyBtn.GlyphColor = Theme.Accent;
+        _tips.SetToolTip(_copyBtn, "Copié !");
+        _copiedTimer.Tick -= ResetCopy;
+        _copiedTimer.Tick += ResetCopy;
+        _copiedTimer.Stop(); _copiedTimer.Start();
+    }
+
+    private void ResetCopy(object? sender, EventArgs e)
+    {
+        _copiedTimer.Stop();
+        _copyBtn.Glyph = Glyphs.Copy;
+        _copyBtn.GlyphColor = Theme.Muted;
+        _tips.SetToolTip(_copyBtn, "Copier le nom");
+    }
+
+    // ---------- Mesures en direct (visualiseur, jauges) ----------
+
+    private readonly Random _rng = new();
+
+    private void UpdateMeters()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) return;
+        float music, voice, voiceProb, gateLevel;
+        bool denOpen, gateOpen;
+
+        if (Program.Preview)
+        {
+            // Aperçu sans audio : signal synthétique pour voir l'interface vivre
+            double t = Environment.TickCount64 / 1000.0;
+            music = (float)(0.5 + 0.22 * Math.Sin(t * 7.1) * Math.Sin(t * 1.7) + 0.18 * _rng.NextDouble());
+            bool talking = t % 5 < 2.6;
+            voice = talking ? (float)(0.45 + 0.35 * Math.Abs(Math.Sin(t * 9)) * _rng.NextDouble()) : (float)(0.08 * _rng.NextDouble());
+            gateOpen = denOpen = talking;
+            voiceProb = talking ? 0.8f + 0.15f * (float)_rng.NextDouble() : 0.1f * (float)_rng.NextDouble();
+            gateLevel = voice * 0.9f;
+        }
+        else
+        {
+            music = Math.Clamp((_engine.MusicLevelDb + 60f) / 50f, 0f, 1f);
+            float db = _engine.Voice?.LevelDb ?? -90f;
+            voice = Math.Clamp((db + 70f) / 60f, 0f, 1f);
+            gateLevel = Math.Clamp((db + 70f) / 50f, 0f, 1f);
+            gateOpen = _engine.Voice?.GateOpen ?? false;
+            voiceProb = _engine.Denoiser?.VoiceProbability ?? 0;
+            denOpen = _engine.Denoiser?.VoiceGateOpen ?? false;
+        }
+        // Ta voix passe vraiment quand la porte ET l'anti-bruits sont ouverts
+        bool voiceSent = (gateOpen || !_gateSwitch.Checked) && (!_denSwitch.Checked || denOpen) && voice > 0.02f;
+
+        _hero.Push(music, _musicOn, voice, voiceSent);
+        _musicVol.Level = music * Math.Min(1f, _musicVol.Value / 100f);
+        _musicVol.LevelActive = _musicOn;
+        _micVol.Level = voice;
+        _micVol.LevelActive = voiceSent;
+        _micLevel.Level = voice;
+        _micLevel.Active = voiceSent;
+
+        _gateSlider.Level = gateLevel;
+        _gateSlider.LevelActive = gateOpen;
+        _denSlider.Level = Math.Clamp(voiceProb / 0.95f, 0f, 1f);
+        _denSlider.LevelActive = _denSwitch.Checked && denOpen;
     }
 
     // ---------- Lancement avec Windows / en fond ----------
@@ -297,12 +475,13 @@ public sealed class MainForm : Form
 
     private void UpdatePct()
     {
-        _musicPct.Text = $"{_musicVol.Value} %";
-        _musicPct.ForeColor = _musicVol.Value > 100 ? Theme.Warn : Theme.Muted;
-        _micPct.Text = $"{_micVol.Value} %";
-        _micPct.ForeColor = _micVol.Value > 100 ? Theme.Warn : Theme.Muted;
-        _musicPct.Left = _musicPct.Parent is null ? _musicPct.Left : CW - 20 - _musicPct.PreferredWidth;
-        _micPct.Left = _micPct.Parent is null ? _micPct.Left : CW - 20 - _micPct.PreferredWidth;
+        float s = DeviceDpi / 96f;
+        foreach (var (lbl, v) in new[] { (_musicPct, _musicVol.Value), (_micPct, _micVol.Value) })
+        {
+            lbl.Text = $"{v} %";
+            lbl.ForeColor = v > 100 ? Theme.Warn : Theme.Text;
+            if (lbl.Parent != null) lbl.Left = lbl.Parent.Width - (int)(18 * s) - lbl.PreferredWidth;
+        }
     }
 
     private int GateDb => _gateSlider.Value - 70;
@@ -336,14 +515,17 @@ public sealed class MainForm : Form
 
     private void SetStatus(string s)
     {
-        _status.Text = s.Replace(" ✔", "");
-        _status.DotColor =
-            s.StartsWith("Erreur", StringComparison.OrdinalIgnoreCase) || s.Contains("déjà utilisé") ? Theme.Error :
-            s.Contains("non détecté") ? Theme.Warn :
-            s.Contains("détecté") ? Theme.Accent : Theme.Muted;
+        string full = s.Replace(" ✔", "");
+        bool error = s.StartsWith("Erreur", StringComparison.OrdinalIgnoreCase) || s.Contains("déjà utilisé");
+        (_status.Text, _status.DotColor) =
+            error ? (full, Theme.Error) :
+            s.Contains("non détecté") ? ("En attente de Spotify", Theme.Warn) :
+            s.Contains("détecté") ? ("Spotify connecté", Theme.Accent) :
+            s.StartsWith("Actif (") ? ("Actif · sans anti-bruits", Theme.Warn) :
+            s.StartsWith("Actif") ? ("Audio actif", Theme.Voice) :
+            (full, Theme.Muted);
+        _tips.SetToolTip(_status, full);
     }
-
-    // ---------- Périphériques ----------
 
     // ---------- Micros ----------
 
@@ -461,6 +643,10 @@ public sealed class MainForm : Form
                     def != "" && c.Key == target ? "par défaut" : null,
                     c.Key == used ? Theme.Accent : off, Glow: c.Key == used)).ToList();
             SetItems(_micCombo, now, used);
+
+            _routeMic = used != null && connected.TryGetValue(used, out var un) ? Short(un) : "";
+            UpdateRoute();
+
         }
         finally { _loading = was; }
     }
@@ -528,9 +714,21 @@ public sealed class MainForm : Form
         int p = outName.IndexOf('(');
         string suffix = p >= 0 ? outName[p..] : "";
         var caps = AudioEngine.GetDevices(DataFlow.Capture).Select(d => d.FriendlyName).Where(AudioEngine.IsCable).ToList();
-        _discordHint.Text = caps.FirstOrDefault(n => suffix != "" && n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-                            ?? caps.FirstOrDefault()
-                            ?? "câble introuvable";
+        string? cable = caps.FirstOrDefault(n => suffix != "" && n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                        ?? caps.FirstOrDefault();
+        _discordHint.Text = cable ?? "câble introuvable";
+        _discordHint.ForeColor = cable != null ? Theme.Accent : Theme.Error;
+        _tips.SetToolTip(_discordHint, _discordHint.Text);
+        int q = cable?.IndexOf('(') ?? -1;
+        _routeCable = cable == null ? "" : q > 0 ? cable[..q].Trim() : cable;
+        UpdateRoute();
+    }
+
+    private string _routeMic = "", _routeCable = "";
+
+    private void UpdateRoute()
+    {
+        _hero.Route = _routeMic == "" ? "" : _routeCable == "" ? _routeMic : $"{_routeMic}  →  {_routeCable}";
     }
 
     private void RestartEngine()
@@ -553,7 +751,7 @@ public sealed class MainForm : Form
 
     // ---------- Toggle ----------
 
-    private void Toggle() => _toggle.Checked = !_toggle.Checked; // déclenche ApplyToggle
+    private void Toggle() => ApplyToggle(!_musicOn);
 
     private void ApplyToggle(bool on)
     {
@@ -564,9 +762,8 @@ public sealed class MainForm : Form
 
     private void UpdateUi()
     {
-        _toggleTitle.Text = _musicOn ? "Musique activée" : "Musique désactivée";
-        _toggleSub.Text = _musicOn ? "Discord entend ta voix + Spotify" : "Seule ta voix est envoyée";
-        _mainCard.BorderColor = _musicOn ? Theme.Blend(Theme.Border, Theme.Accent, 0.7f) : Theme.Border;
+        _hero.On = _musicOn;
+        Invalidate(new Rectangle(0, 0, 130 * DeviceDpi / 96, TitleH * DeviceDpi / 96)); // voyant du titre
         _tray.Icon = _musicOn ? _iconOn : _iconOff;
         _tray.Text = _musicOn ? "SpotiMic — musique ON" : "SpotiMic — musique OFF";
         Icon = _tray.Icon;
@@ -604,15 +801,27 @@ public sealed class MainForm : Form
         if (IsHandleCreated && !IsDisposed) BeginInvoke(a);
     }
 
-    // ---------- Barre de titre sombre + raccourci global ----------
+    // ---------- Fenêtre sans cadre (Windows 11 : ombre, coins arrondis, ancrage) + raccourci global ----------
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
         int on = 1;
         DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int));           // DWMWA_USE_IMMERSIVE_DARK_MODE
+        int round = 2;
+        DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int));        // DWMWA_WINDOW_CORNER_PREFERENCE = arrondi
+        int border = Theme.Border.R | (Theme.Border.G << 8) | (Theme.Border.B << 16);
+        DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));       // DWMWA_BORDER_COLOR
         int caption = Theme.Bg.R | (Theme.Bg.G << 8) | (Theme.Bg.B << 16);
-        DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));      // DWMWA_CAPTION_COLOR (Win11)
+        DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));      // DWMWA_CAPTION_COLOR
+
+        // Toute la fenêtre devient zone cliente : on recalcule le cadre puis on fixe la taille exacte
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        float s = DeviceDpi / 96f;
+        var size = new Size((int)Math.Round(W * s), (int)Math.Round(H * s));
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Bounds = new Rectangle(area.X + (area.Width - size.Width) / 2,
+                               area.Y + Math.Max(0, (area.Height - size.Height) / 2), size.Width, size.Height);
 
         if (!Program.Preview && TryParseHotkey(_settings.Hotkey, out uint mods, out uint vk))
         {
@@ -621,9 +830,43 @@ public sealed class MainForm : Form
         }
     }
 
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        Theme.Smooth(g);
+        float s = DeviceDpi / 96f;
+        // Logo : pastille avec la note, verte quand la musique est envoyée
+        var logo = new RectangleF(18 * s, 15 * s, 24 * s, 24 * s);
+        using (var p = Theme.Round(logo, 7 * s))
+        using (var b = new SolidBrush(_musicOn ? Theme.Accent : Theme.Raised))
+            g.FillPath(b, p);
+        using (var f = Theme.Icons(10f))
+            Theme.Glyph(g, Glyphs.Music, f, new RectangleF(logo.X, logo.Y + 1 * s, logo.Width, logo.Height), _musicOn ? Theme.Bg : Theme.Muted);
+        using (var f = Theme.Display(11.5f, FontStyle.Bold))
+            TextRenderer.DrawText(g, "SpotiMic", f, new Rectangle((int)(50 * s), (int)(12 * s), (int)(90 * s), (int)(30 * s)),
+                Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding);
+    }
+
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HotkeyId) Toggle();
+        switch (m.Msg)
+        {
+            case WM_NCCALCSIZE when m.WParam != IntPtr.Zero:
+                m.Result = IntPtr.Zero; // pas de cadre ni de barre de titre Windows
+                return;
+            case WM_NCHITTEST:
+                base.WndProc(ref m);
+                if (m.Result == HTCLIENT)
+                {
+                    var p = PointToClient(new Point((short)(m.LParam.ToInt64() & 0xFFFF), (short)((m.LParam.ToInt64() >> 16) & 0xFFFF)));
+                    if (p.Y < TitleH * DeviceDpi / 96) m.Result = HTCAPTION; // la barre du haut déplace la fenêtre
+                }
+                return;
+            case WM_HOTKEY when m.WParam.ToInt32() == HotkeyId:
+                Toggle();
+                break;
+        }
         base.WndProc(ref m);
     }
 
@@ -647,27 +890,29 @@ public sealed class MainForm : Form
         return vk != 0;
     }
 
-    private const int WM_HOTKEY = 0x0312;
+    private const int WM_HOTKEY = 0x0312, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084;
+    private static readonly IntPtr HTCLIENT = 1, HTCAPTION = 2;
     private const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
+    private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
 
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
-    // ---------- Icônes générées ----------
+    // ---------- Icônes générées (barre des tâches, zone de notification) ----------
 
-    private static Icon MakeIcon(Color c)
+    private static Icon MakeIcon(bool on)
     {
         using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var b = new SolidBrush(c);
-            g.FillEllipse(b, 2, 2, 28, 28);
-            using var w = new SolidBrush(Color.White);
-            g.FillEllipse(w, 9, 18, 8, 7);
-            g.FillRectangle(w, 15, 7, 3, 15);
-            g.FillRectangle(w, 15, 7, 8, 3);
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            var r = new RectangleF(1, 1, 30, 30);
+            using (var b = new SolidBrush(on ? Theme.Accent : Color.FromArgb(100, 106, 118))) g.FillEllipse(b, r);
+            using var f = Theme.Icons(13f);
+            Theme.Glyph(g, Glyphs.Music, f, new RectangleF(0, 1, 32, 32), on ? Theme.Bg : Color.White);
         }
         return Icon.FromHandle(bmp.GetHicon());
     }
@@ -684,7 +929,7 @@ internal static class LabelExt
 
     public static Label SetRight(this Label l, int right, int y)
     {
-        l.Font = Theme.Ui(9.5f, FontStyle.Bold); l.AutoSize = true; l.BackColor = Theme.Card;
+        l.Font = Theme.Semi(10f); l.AutoSize = true; l.BackColor = Theme.Card;
         l.Location = new Point(right - 50, y);
         return l;
     }
