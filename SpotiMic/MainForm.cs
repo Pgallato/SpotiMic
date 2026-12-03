@@ -79,7 +79,14 @@ public sealed class MainForm : Form
         _toggle.Location = new Point(CW - 20 - 64, 26);
         _toggle.CheckedChanged += (_, _) => ApplyToggle(_toggle.Checked);
         var chip = new Chip { Text = $"⌨  {_settings.Hotkey}", Location = new Point(20, 76), Height = 22 };
-        _mainCard.Controls.AddRange([_toggleTitle, _toggleSub, _toggle, chip]);
+        // Lancer avec Windows (en fond, sans fenêtre) — l'état vient du registre, pas de settings.json
+        _startupSwitch.Size = new Size(36, 20);
+        _startupSwitch.Location = new Point(CW - 20 - 36, 77);
+        _startupSwitch.Checked = !Program.Preview && StartupManager.IsEnabled(StartupName, Application.ExecutablePath);
+        var lStartup = new Label().Set("Lancer avec Windows", Theme.Ui(8.5f), Theme.Muted, 0, 78);
+        lStartup.Left = _startupSwitch.Left - 8 - lStartup.PreferredWidth;
+        _startupSwitch.CheckedChanged += (_, _) => SetStartup(_startupSwitch.Checked);
+        _mainCard.Controls.AddRange([_toggleTitle, _toggleSub, _toggle, chip, lStartup, _startupSwitch]);
         _mainCard.Click += (_, _) => _toggle.Checked = !_toggle.Checked;
 
         // ---- Carte volumes ----
@@ -216,6 +223,11 @@ public sealed class MainForm : Form
         };
         menu.Items.Add("Activer / désactiver la musique", null, (_, _) => Toggle());
         menu.Items.Add("Ouvrir", null, (_, _) => ShowWindow());
+        _startupMenu.Text = "Lancer avec Windows";
+        _startupMenu.CheckOnClick = true;
+        _startupMenu.Checked = _startupSwitch.Checked;
+        _startupMenu.Click += (_, _) => _startupSwitch.Checked = _startupMenu.Checked;
+        menu.Items.Add(_startupMenu);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quitter", null, (_, _) => { _quitting = true; Close(); });
         foreach (ToolStripItem it in menu.Items) { it.ForeColor = Theme.Text; it.Padding = new Padding(6, 4, 6, 4); }
@@ -232,6 +244,55 @@ public sealed class MainForm : Form
         CheckDevices(); // choisit le micro (par défaut s'il est branché), remplit les listes, démarre l'audio
         _deviceTimer.Tick += (_, _) => CheckDevices();
         _deviceTimer.Start();
+
+        if (!Program.Preview)
+        {
+            // Si l'app a été réinstallée ailleurs, l'inscription au démarrage suit le nouvel exe
+            try { StartupManager.Repair(StartupName, Application.ExecutablePath); } catch { }
+            ListenForShowSignal();
+        }
+    }
+
+    // ---------- Lancement avec Windows / en fond ----------
+
+    private const string StartupName = "SpotiMic";
+    private readonly ToggleSwitch _startupSwitch = new();
+    private readonly ToolStripMenuItem _startupMenu = new();
+    private bool _startHidden = Program.Background;
+
+    private void SetStartup(bool on)
+    {
+        if (Program.Preview) return;
+        try { StartupManager.Set(StartupName, Application.ExecutablePath, on); }
+        catch (Exception ex) { SetStatus("Erreur : démarrage auto — " + ex.Message); }
+        _startupMenu.Checked = on;
+    }
+
+    /// <summary>Lancé avec --background : la fenêtre n'apparaît pas, seule l'icône près de l'horloge est là.</summary>
+    protected override void SetVisibleCore(bool value)
+    {
+        if (_startHidden)
+        {
+            _startHidden = false;
+            value = false;
+            if (!IsHandleCreated) CreateHandle(); // nécessaire pour le raccourci clavier global
+        }
+        base.SetVisibleCore(value);
+    }
+
+    /// <summary>Un 2ᵉ lancement (menu Démarrer, recherche Windows…) réaffiche la fenêtre de celle-ci.</summary>
+    private void ListenForShowSignal()
+    {
+        var signal = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSignalName);
+        var t = new Thread(() =>
+        {
+            while (signal.WaitOne())
+            {
+                if (IsDisposed) break;
+                BeginInvokeSafe(ShowWindow);
+            }
+        }) { IsBackground = true, Name = "ShowSignal" };
+        t.Start();
     }
 
     private void UpdatePct()
@@ -517,6 +578,7 @@ public sealed class MainForm : Form
     {
         Show();
         WindowState = FormWindowState.Normal;
+        BringToFront();
         Activate();
     }
 

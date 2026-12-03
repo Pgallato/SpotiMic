@@ -12,6 +12,7 @@
     <Compile Include="..\SpotiMic\NoiseSuppressor.cs" Link="NoiseSuppressor.cs" />
     <Compile Include="..\SpotiMic\AudioEngine.cs" Link="AudioEngine.cs" />
     <Compile Include="..\SpotiMic\MicPolicy.cs" Link="MicPolicy.cs" />
+    <Compile Include="..\SpotiMic\StartupManager.cs" Link="StartupManager.cs" />
     <PackageReference Include="YellowDogMan.RRNoise.NET" Version="0.1.9" />
   </ItemGroup>
 </Project>

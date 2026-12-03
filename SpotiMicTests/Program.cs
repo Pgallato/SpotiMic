@@ -197,7 +197,28 @@ if (args.Length == 0 || args[0] is "offline" or "policy")
     var d8 = dec(avec, casque, pc, casque, casque, false);
     Check("Rien ne change → rien ne bouge", d8.Mic == casque && !d8.Reconnected, $"{d8.Mic}");
 }
-if (args.Length == 0 || args[0] is "offline" or "denoise" or "policy") { }
+if (args.Length > 0 && args[0] == "startup")
+{
+    // Inscription au démarrage avec un nom de test (supprimé à la fin), jamais l'entrée réelle « SpotiMic »
+    const string name = "SpotiMic_Test";
+    string exe = @"C:\Chemin\Avec Espaces\SpotiMic.exe";
+    try
+    {
+        StartupManager.Set(name, exe, false);
+        Check("Démarrage : désactivé au départ", !StartupManager.IsEnabled(name, exe), "");
+        StartupManager.Set(name, exe, true);
+        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            Check("Démarrage : commande inscrite (guillemets + --background)",
+                  k?.GetValue(name) as string == $"\"{exe}\" --background", $"{k?.GetValue(name)}");
+        Check("Démarrage : détecté comme activé", StartupManager.IsEnabled(name, exe), "");
+        StartupManager.Repair(name, @"C:\Ailleurs\SpotiMic.exe");
+        Check("Démarrage : suit l'exe s'il est déplacé", StartupManager.IsEnabled(name, @"C:\Ailleurs\SpotiMic.exe"), "");
+        StartupManager.Set(name, exe, false);
+        Check("Démarrage : désactivé → entrée supprimée", !StartupManager.IsEnabled(name, exe), "");
+    }
+    finally { StartupManager.Set(name, exe, false); }
+}
+if (args.Length == 0 || args[0] is "offline" or "denoise" or "policy" or "startup") { }
 else if (args[0] == "resolve")
 {
     // Quel micro / câble l'app choisirait pour un choix donné (args[1] = id du micro, vide = défaut Windows)

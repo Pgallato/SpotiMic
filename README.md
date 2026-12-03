@@ -35,6 +35,8 @@ Paramètres → Voix et vidéo :
 - Toggle OFF : seule ta voix passe. Toggle ON : voix + Spotify.
 - Fermer la fenêtre la réduit dans la barre des tâches ; « Quitter » via clic droit sur l'icône.
 - Tu continues d'entendre Spotify normalement dans ton casque ; les voix Discord et le son des jeux ne sont **pas** envoyés.
+- **Lancer avec Windows** (interrupteur dans la carte musique, ou clic droit sur l'icône) : SpotiMic démarre en fond,
+  sans fenêtre, juste l'icône près de l'horloge. Relancer l'app (menu Démarrer, recherche) réaffiche sa fenêtre.
 
 ## Micros
 - **Micro par défaut** : choisi parmi tous les micros déjà utilisés par l'app (même débranchés), ou « Micro de Windows ».
@@ -60,6 +62,7 @@ Paramètres → Voix et vidéo :
 dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits, choix du micro)
 dotnet run --project SpotiMicTests -- live 5  # mesure ce qui arrive sur CABLE Output
 dotnet run --project SpotiMicTests -- mic 8   # écoute le micro + le câble et analyse l'anti-bruits
+dotnet run --project SpotiMicTests -- startup # inscription au démarrage (entrée de test, supprimée ensuite)
 ```
 
 Dépendances : NAudio 3.3.0, YellowDogMan.RRNoise.NET 0.1.9 (fournit `rnnoise.dll`).
