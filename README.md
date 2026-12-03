@@ -45,6 +45,14 @@ Paramètres → Voix et vidéo :
   et affiche une notification. Clic droit sur la liste → « Oublier » un ancien micro.
 - **Utilisé maintenant** : les micros branchés, avec un vumètre (bleu quand ta voix passe vraiment).
   Si le micro utilisé disparaît, l'app bascule sur le micro par défaut, sinon sur celui de Windows.
+- **Tester le micro** (interrupteur en bas de l'onglet Micros) : tu entends dans la sortie audio de Windows
+  exactement ce que Discord recevrait : ta voix (après anti-bruits, porte, gain et volume) + la musique si elle est activée.
+  Pendant le test, Discord ne t'entend plus : le câble ne reçoit que du silence.
+  Mets un casque, sinon ça larsenne. Toujours coupé au lancement et quand on ferme la fenêtre.
+  - **Baisser le vrai Spotify pendant le test** (sous-option, mémorisée) : pour n'entendre que la musique telle que Discord
+    la reçoit, sans le vrai Spotify par-dessus. Spotify est baissé de 60 dB dans le mélangeur de volume Windows et SpotiMic
+    remonte d'autant ce qu'il capte (le couper ne marche pas : la capture par processus le perdrait aussi).
+    Le volume est remis à la fin du test, et au prochain lancement si SpotiMic s'est arrêté brutalement.
 - Le câble virtuel est choisi automatiquement ; le nom à mettre dans Discord est affiché dans l'onglet Discord.
 
 ## Ta voix

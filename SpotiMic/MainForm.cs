@@ -286,11 +286,11 @@ public sealed class MainForm : Form
 
         SettingRow(card, 16, Glyphs.Mic, Theme.Voice, "Micro par défaut", new Label(),
                    "Repris automatiquement dès qu'il est branché", null);
-        _defaultCombo.SetBounds(16, 64, CW - 32, 36);
-        SettingRow(card, 118, Glyphs.Sync, Theme.Voice, "Utilisé maintenant", new Label(),
+        _defaultCombo.SetBounds(16, 58, CW - 32, 36);
+        SettingRow(card, 104, Glyphs.Sync, Theme.Voice, "Utilisé maintenant", new Label(),
                    "Change tout de suite le micro envoyé", null);
-        _micCombo.SetBounds(16, 166, CW - 32, 36);
-        _micLevel.SetBounds(17, 210, CW - 34, 6);
+        _micCombo.SetBounds(16, 146, CW - 32, 36);
+        _micLevel.SetBounds(17, 188, CW - 34, 6);
         _defaultCombo.SelectedIndexChanged += (_, _) => DefaultMicChanged();
         _micCombo.SelectedIndexChanged += (_, _) => CurrentMicChanged();
 
@@ -313,10 +313,102 @@ public sealed class MainForm : Form
         };
         _defaultCombo.ContextMenuStrip = forget;
 
-        var hint = new Label().Set("Clic droit sur « Micro par défaut » pour oublier un ancien micro.",
-                                   Theme.Ui(8f), Theme.Faint, 16, 230);
-        card.Controls.AddRange([_defaultCombo, _micCombo, _micLevel, hint]);
+        _tips.SetToolTip(_defaultCombo, "Clic droit pour oublier un ancien micro.");
+        card.Controls.AddRange([_defaultCombo, _micCombo, _micLevel, Sep(206)]);
+
+        // Tester le micro : on entend ce que Discord reçoit (pas mémorisé, toujours coupé au lancement)
+        SettingRow(card, 218, Glyphs.Headphone, Theme.Voice, "Tester le micro", _monitorSub, "", _monitorSwitch);
+        _monitorSwitch.CheckedChanged += (_, _) => MonitorChanged();
+        _tips.SetToolTip(_monitorSwitch, "Tu entends exactement ce que recevrait Discord : ta voix (après anti-bruits,\n" +
+                                         "porte et gain) + la musique quand elle est activée.\n" +
+                                         "Pendant le test, Discord ne t'entend plus (il reçoit du silence).\n" +
+                                         "Mets un casque : avec des haut-parleurs, ça larsenne.");
+
+        // Sous-option (mémorisée) : baisser le vrai Spotify pendant le test, pour n'entendre que la version Discord
+        var duckLabel = new Label().Set("Baisser le vrai Spotify pendant le test", Theme.Ui(8.5f), Theme.Text, 62, 268);
+        _duckSwitch.Checked = _settings.MuteSpotifyWhileTesting;
+        _duckSwitch.Location = new Point(CW - 16 - _duckSwitch.Width, 266);
+        _duckSwitch.CheckedChanged += (_, _) =>
+        {
+            _settings.MuteSpotifyWhileTesting = _duckSwitch.Checked;
+            _settings.Save();
+            ApplySpotifyDuck();
+        };
+        string duckTip = "Pendant le test, Spotify est baissé de 60 dB dans le mélangeur de volume Windows :\n" +
+                         "tu n'entends plus que la musique telle que Discord la reçoit (SpotiMic la remonte d'autant).\n" +
+                         "Son volume est remis dès que le test s'arrête.";
+        _tips.SetToolTip(_duckSwitch, duckTip);
+        _tips.SetToolTip(duckLabel, duckTip);
+        card.Controls.AddRange([duckLabel, _duckSwitch]);
+        card.Height = 298;
         page.Controls.Add(card);
+        UpdateMonitorSub();
+    }
+
+    // ---------- Tester le micro (écoute de sa voix) ----------
+
+    private readonly ToggleSwitch _monitorSwitch = new();
+    private readonly Label _monitorSub = new();
+
+    private void MonitorChanged()
+    {
+        _engine.SetMonitor(_monitorSwitch.Checked);
+        if (_monitorSwitch.Checked && _engine.MonitorError != null && !Program.Preview)
+        {
+            string err = _engine.MonitorError;
+            _monitorSwitch.Checked = false; // rappelle MonitorChanged → coupe
+            string shortErr = err.Contains("câble virtuel") ? "ta sortie Windows est le câble" : err;
+            if (shortErr.Length > 34) shortErr = shortErr[..33] + "…";
+            (_monitorSub.Text, _monitorSub.ForeColor) = ("Impossible : " + shortErr, Theme.Error);
+            _tips.SetToolTip(_monitorSub, err);
+            return;
+        }
+        UpdateMonitorSub();
+        ApplySpotifyDuck();
+    }
+
+    // ---------- Baisser le vrai Spotify pendant le test ----------
+
+    private readonly ToggleSwitch _duckSwitch = new();
+    private readonly SpotifyDucker _ducker = new();
+
+    /// <summary>
+    /// Baisse/remet Spotify selon l'état du test. Rappelé toutes les 2 s : rattrape un Spotify relancé pendant le test,
+    /// et remet le volume s'il était resté baissé (arrêt brutal de SpotiMic, Spotify fermé au moment de la remise…).
+    /// </summary>
+    private void ApplySpotifyDuck()
+    {
+        if (Program.Preview) return;
+        bool want = _monitorSwitch.Checked && _duckSwitch.Checked && _engine.MonitorDevice != null;
+        if (want)
+        {
+            if (_ducker.Duck(_settings.SpotifyVolumeBeforeTest) && _ducker.OriginalVolume is float orig)
+            {
+                _settings.SpotifyVolumeBeforeTest = orig; // noté sur disque : remis même après un plantage
+                _settings.Save();
+            }
+            // Compensation seulement si Spotify a bien été baissé (sinon la musique serait ×1000)
+            _engine.SetSpotifyCompensation(_ducker.DuckedCount > 0 ? 1f / SpotifyDucker.Factor : 1f);
+            return;
+        }
+        if (_ducker.Active)
+        {
+            _engine.SetSpotifyCompensation(1f); // d'abord : jamais de ×1000 sur un Spotify remis à fond
+            _ducker.Restore();
+        }
+        if (_settings.SpotifyVolumeBeforeTest is float v && SpotifyDucker.RestoreLowSessions(v))
+        {
+            _settings.SpotifyVolumeBeforeTest = null;
+            _settings.Save();
+        }
+    }
+
+    private void UpdateMonitorSub()
+    {
+        (_monitorSub.Text, _monitorSub.ForeColor) = _monitorSwitch.Checked
+            ? ("Discord ne t'entend pas · " + Short(_engine.MonitorDevice ?? "sortie de Windows"), Theme.Warn)
+            : ("Entends ce que reçoit Discord · avec un casque", Theme.Muted);
+        _tips.SetToolTip(_monitorSub, _engine.MonitorDevice ?? "");
     }
 
     private void BuildDiscordPage()
@@ -440,6 +532,7 @@ public sealed class MainForm : Form
         _denSwitch.Checked = d.VoiceDenoise;
         _denSlider.Value = d.DenoiseStrictness;
         VoiceChanged();
+        _duckSwitch.Checked = d.MuteSpotifyWhileTesting;
 
         if (_settings.Hotkey != d.Hotkey) ChangeHotkey(d.Hotkey); // signale lui-même s'il est déjà pris
 
@@ -696,6 +789,8 @@ public sealed class MainForm : Form
         if (devicesChanged || _firstCheck) UpdateDiscordHint();
         _firstCheck = false;
 
+        ApplySpotifyDuck();
+
         if (notify != null && !Program.Preview)
             _tray.ShowBalloonTip(3000, "Micro reconnecté", $"{notify} est de retour : SpotiMic l'utilise à nouveau.", ToolTipIcon.Info);
     }
@@ -833,6 +928,7 @@ public sealed class MainForm : Form
             _engine.SetDenoise(_denSwitch.Checked, DenThreshold);
             if (Program.Preview) { SetStatus("Aperçu (sans audio)"); return; }
             _engine.Start(_settings.MicDeviceId, _settings.OutputDeviceId);
+            if (_monitorSwitch.Checked) UpdateMonitorSub(); // l'écoute suit le nouveau micro
         }
         catch (Exception ex)
         {
@@ -875,10 +971,12 @@ public sealed class MainForm : Form
         if (!_quitting && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
+            _monitorSwitch.Checked = false; // pas d'écoute oubliée une fois la fenêtre cachée
             Hide();
             _tray.ShowBalloonTip(1500, "SpotiMic", "Toujours actif ici. Clic = toggle, clic droit = menu.", ToolTipIcon.Info);
             return;
         }
+        _monitorSwitch.Checked = false; // arrête le test et remet le volume de Spotify
         _settings.Save();
         UnregisterHotKey(Handle, HotkeyId);
         _engine.Dispose();

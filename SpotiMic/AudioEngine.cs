@@ -150,14 +150,17 @@ public sealed class AudioEngine : IDisposable
 
         // Musique (alimentée quand Spotify est attaché)
         _spotifyBuffer = NewBuffer();
-        _musicMeter = new LevelMeter(_spotifyBuffer.ToSampleProvider());
+        _spotifyComp = new CompensationSampleProvider(_spotifyBuffer.ToSampleProvider()) { Gain = _spotifyCompGain };
+        _musicMeter = new LevelMeter(_spotifyComp);
         _musicGain = new GainSampleProvider(_musicMeter, _musicEnabled ? _musicVolume : 0f);
         _mixer.AddMixerInput(_musicGain);
 
         _output = new WasapiPlayerBuilder().WithDevice(outDev).WithSharedMode().WithEventSync().WithLatency(30).Build();
-        _output.Init(new SampleToWaveProvider(new SoftLimiter(_mixer)));
+        _mixTap = new TapSampleProvider(new SoftLimiter(_mixer));
+        _output.Init(new SampleToWaveProvider(_mixTap));
         _output.Play();
         _micRecorder.StartRecording();
+        if (_monitor) TryStartMonitor();
 
         Status(Denoiser.Available ? $"Actif → {outDev.FriendlyName}" : "Actif (anti-bruits indisponible)");
         _watchdog = new System.Threading.Timer(_ => _ = WatchSpotifyAsync(), null, 0, 2000);
@@ -245,10 +248,86 @@ public sealed class AudioEngine : IDisposable
         _micGain?.FadeTo(v);
     }
 
+    // ---------- Test du micro : écoute de ce que reçoit Discord dans la sortie audio de Windows ----------
+
+    private TapSampleProvider? _mixTap;
+    private CompensationSampleProvider? _spotifyComp;
+    private float _spotifyCompGain = 1f;
+
+    /// <summary>Remonte la musique captée quand le vrai Spotify est baissé dans le mélangeur (voir <see cref="SpotifyDucker"/>).</summary>
+    public void SetSpotifyCompensation(float gain)
+    {
+        _spotifyCompGain = gain;
+        if (_spotifyComp is { } c) c.Gain = gain;
+    }
+    private WasapiPlayer? _monitorOut;
+    private bool _monitor;
+
+    /// <summary>Écoute en cours : nom du périphérique où l'on entend sa voix (null si coupée).</summary>
+    public string? MonitorDevice { get; private set; }
+
+    /// <summary>Erreur du dernier essai d'écoute (null si tout va bien).</summary>
+    public string? MonitorError { get; private set; }
+
+    /// <summary>
+    /// Active/coupe le test : tu entends le mix qui partirait sur le câble (ta voix traitée + la musique si activée),
+    /// et pendant ce temps le câble ne reçoit que du silence (Discord ne t'entend plus)
+    /// (même volume, même limiteur). Reste active après un changement de micro.
+    /// </summary>
+    public void SetMonitor(bool on)
+    {
+        _monitor = on;
+        lock (_lock)
+        {
+            StopMonitor();
+            if (on && _output != null) TryStartMonitor();
+        }
+    }
+
+    private void TryStartMonitor()
+    {
+        MonitorError = null;
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            MMDevice dev = en.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+            if (IsCable(dev.FriendlyName))
+                throw new InvalidOperationException("la sortie par défaut de Windows est le câble virtuel");
+
+            var buf = new BufferedWaveProvider(_format!, TimeSpan.FromSeconds(1)) { DiscardOnBufferOverflow = true, ReadFully = true };
+            ISampleProvider src = buf.ToSampleProvider();
+            int rate;
+            using (var ac = dev.CreateAudioClient()) rate = ac.MixFormat.SampleRate;
+            if (rate != _format!.SampleRate) src = new WdlResamplingSampleProvider(src, rate);
+
+            var player = new WasapiPlayerBuilder().WithDevice(dev).WithSharedMode().WithEventSync().WithLatency(30).Build();
+            player.Init(new SampleToWaveProvider(src));
+            player.Play();
+            _monitorOut = player;
+            MonitorDevice = dev.FriendlyName;
+            _mixTap!.Target = buf; // le mix commence à être copié vers le casque
+        }
+        catch (Exception ex)
+        {
+            StopMonitor();
+            MonitorError = ex.Message;
+        }
+    }
+
+    private void StopMonitor()
+    {
+        if (_mixTap != null) _mixTap.Target = null;
+        try { _monitorOut?.Stop(); } catch { }
+        try { _monitorOut?.Dispose(); } catch { }
+        _monitorOut = null;
+        MonitorDevice = null;
+    }
+
     public void Stop()
     {
         _watchdog?.Dispose();
         _watchdog = null;
+        StopMonitor();
         DetachSpotify();
         lock (_lock)
         {
@@ -353,6 +432,157 @@ public sealed class LevelMeter(ISampleProvider source) : ISampleProvider
         float sum = 0;
         for (int i = 0; i < n; i++) sum += buffer[i] * buffer[i];
         LevelDb = n > 0 ? VoiceProcessor.LinToDb(MathF.Sqrt(sum / n)) : -90f;
+        return n;
+    }
+}
+
+/// <summary>
+/// Baisse le vrai Spotify dans tes oreilles pendant le test du micro (volume de ses sessions dans le mélangeur Windows).
+/// Le couper ne marche pas : la capture par processus reçoit le son APRÈS ce volume, donc Discord ne l'aurait plus.
+/// On le baisse donc de 60 dB (×0,001) et le moteur remonte d'autant ce qu'il capte : Discord ne voit aucune différence.
+/// </summary>
+public sealed class SpotifyDucker
+{
+    /// <summary>Volume relatif pendant le test (−60 dB : quasi inaudible).</summary>
+    public const float Factor = 0.001f;
+    /// <summary>Au-dessous : session déjà baissée (par nous, ou volume gardé par Windows après un redémarrage de Spotify).</summary>
+    private const float DuckedMax = 0.0015f;
+
+    private readonly Dictionary<string, float> _ducked = []; // session → volume d'origine
+
+    public bool Active { get; private set; }
+    public int DuckedCount => _ducked.Count;
+    /// <summary>Volume d'origine (à mémoriser pour le remettre après un arrêt brutal).</summary>
+    public float? OriginalVolume => _ducked.Count == 0 ? null : _ducked.Values.Max();
+
+    /// <summary>
+    /// Baisse les sessions Spotify pas encore baissées (à rappeler régulièrement : Spotify en recrée).
+    /// <paramref name="knownOriginal"/> : volume d'origine connu pour une session qui serait déjà basse. True si quelque chose a changé.
+    /// </summary>
+    public bool Duck(float? knownOriginal)
+    {
+        Active = true;
+        bool changed = false;
+        foreach (var (id, vol) in Sessions())
+        {
+            if (_ducked.ContainsKey(id) || vol.Mute) continue;
+            try
+            {
+                float v = vol.Volume;
+                float orig = v <= DuckedMax ? knownOriginal ?? OriginalVolume ?? 1f : v;
+                vol.Volume = orig * Factor;
+                _ducked[id] = orig;
+                changed = true;
+            }
+            catch { /* session fermée entre-temps */ }
+        }
+        return changed;
+    }
+
+    /// <summary>Remet le volume d'origine des sessions qu'on a baissées.</summary>
+    public void Restore()
+    {
+        Active = false;
+        if (_ducked.Count == 0) return;
+        foreach (var (id, vol) in Sessions())
+            if (_ducked.TryGetValue(id, out float orig)) try { vol.Volume = orig; } catch { }
+        _ducked.Clear();
+    }
+
+    /// <summary>
+    /// Filet de sécurité (arrêt brutal, Spotify relancé pendant le test) : remet <paramref name="volume"/> aux sessions Spotify
+    /// encore baissées. False si Spotify n'a aucune session (à retenter plus tard).
+    /// </summary>
+    public static bool RestoreLowSessions(float volume)
+    {
+        bool any = false;
+        foreach (var (_, vol) in Sessions())
+        {
+            any = true;
+            try { if (vol.Volume <= DuckedMax) vol.Volume = volume; } catch { }
+        }
+        return any;
+    }
+
+    private static IEnumerable<(string Id, SimpleAudioVolume Vol)> Sessions()
+    {
+        var pids = Process.GetProcessesByName("Spotify").Select(p => { using (p) return (uint)p.Id; }).ToHashSet();
+        if (pids.Count == 0) yield break;
+        List<(string, SimpleAudioVolume)> found = [];
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            foreach (var dev in en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                if (AudioEngine.IsCable(dev.FriendlyName)) continue;
+                var sm = dev.AudioSessionManager;
+                sm.RefreshSessions();
+                for (int i = 0; i < sm.Sessions.Count; i++)
+                {
+                    var s = sm.Sessions[i];
+                    if (pids.Contains(s.GetProcessID))
+                        found.Add((dev.ID + "|" + s.GetSessionInstanceIdentifier, s.SimpleAudioVolume));
+                }
+            }
+        }
+        catch { /* périphérique débranché pendant l'énumération */ }
+        foreach (var f in found) yield return f;
+    }
+}
+
+/// <summary>
+/// Gain de compensation (×1000 quand Spotify est baissé de 60 dB). Un morceau qui dépasserait largement 0 dBFS une fois
+/// remonté a forcément été capté avant la baisse (ou après la remise) : il passe tel quel au lieu d'exploser.
+/// </summary>
+public sealed class CompensationSampleProvider(ISampleProvider source) : ISampleProvider
+{
+    public volatile float Gain = 1f;
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(Span<float> buffer)
+    {
+        int n = source.Read(buffer);
+        float g = Gain;
+        if (g == 1f || n == 0) return n;
+        float peak = 0;
+        for (int i = 0; i < n; i++) peak = Math.Max(peak, Math.Abs(buffer[i]));
+        if (peak * g > 4f) return n;
+        for (int i = 0; i < n; i++) buffer[i] *= g;
+        return n;
+    }
+}
+
+/// <summary>
+/// Écoute de contrôle : copie le mix dans <see cref="Target"/> (vers le casque) et, pendant ce test,
+/// envoie du silence au câble — Discord ne t'entend plus. Fondu de 30 ms pour éviter les clics.
+/// </summary>
+public sealed class TapSampleProvider(ISampleProvider source) : ISampleProvider
+{
+    public volatile BufferedWaveProvider? Target;
+    private float _pass = 1f; // 1 = Discord entend, 0 = silence vers le câble
+    public WaveFormat WaveFormat => source.WaveFormat;
+
+    public int Read(Span<float> buffer)
+    {
+        int n = source.Read(buffer);
+        var t = Target;
+        if (t != null && n > 0)
+        {
+            // Évite que la latence dérive entre les deux horloges (câble / casque)
+            if (t.BufferedDuration > TimeSpan.FromMilliseconds(120)) t.ClearBuffer();
+            t.AddSamples(MemoryMarshal.AsBytes(buffer[..n]));
+        }
+
+        float target = t != null ? 0f : 1f;
+        if (_pass == target && target == 1f) return n;
+        if (_pass == target) { buffer[..n].Clear(); return n; }
+        float step = 1f / (WaveFormat.SampleRate * 0.03f);
+        int ch = WaveFormat.Channels;
+        for (int i = 0; i < n; i += ch)
+        {
+            _pass = target > _pass ? Math.Min(target, _pass + step) : Math.Max(target, _pass - step);
+            for (int c = 0; c < ch && i + c < n; c++) buffer[i + c] *= _pass;
+        }
         return n;
     }
 }

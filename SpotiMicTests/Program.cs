@@ -197,6 +197,28 @@ if (args.Length == 0 || args[0] is "offline" or "policy")
     var d8 = dec(avec, casque, pc, casque, casque, false);
     Check("Rien ne change → rien ne bouge", d8.Mic == casque && !d8.Reconnected, $"{d8.Mic}");
 }
+if (args.Length == 0 || args[0] is "offline" or "monitor")
+{
+    // Test du micro : le casque reçoit le mix, le câble (Discord) du silence ; tout revient à l'arrêt
+    var wf = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+    var tone = new float[48000 * 2];
+    for (int i = 0; i < tone.Length; i++) tone[i] = 0.5f * MathF.Sin(i * 0.05f);
+    var tap = new SpotiMic.TapSampleProvider(new ArraySource(tone, wf));
+    var head = new BufferedWaveProvider(wf) { DiscardOnBufferOverflow = true };
+    float Peak(Span<float> s) { float p = 0; foreach (var x in s) p = Math.Max(p, Math.Abs(x)); return p; }
+    var blk = new float[960]; // 10 ms
+    tap.Read(blk);
+    Check("Test micro : hors test, Discord entend", Peak(blk) > 0.4f, $"crête {Peak(blk):F2}");
+    tap.Target = head;
+    for (int k = 0; k < 5; k++) tap.Read(blk); // fondu de 30 ms
+    Check("Test micro : pendant le test, Discord ne reçoit que du silence", Peak(blk) == 0f, $"crête {Peak(blk):F3}");
+    var got = new float[960];
+    int nb = head.ToSampleProvider().Read(got);
+    Check("Test micro : pendant le test, le casque reçoit le son", nb > 0 && Peak(got) > 0.4f, $"crête {Peak(got):F2}");
+    tap.Target = null;
+    for (int k = 0; k < 5; k++) tap.Read(blk);
+    Check("Test micro : après le test, Discord entend de nouveau", Peak(blk) > 0.4f, $"crête {Peak(blk):F2}");
+}
 if (args.Length == 0 || args[0] is "offline" or "hotkey")
 {
     // Raccourci : texte stocké ↔ touches, et combinaisons refusées
@@ -335,6 +357,30 @@ else if (args[0] == "spotify")
         rec.StartRecording(); Thread.Sleep(1500); rec.StopRecording(); rec.Dispose();
         Console.WriteLine($"PID {p.Id} : RMS {Db(count > 0 ? (float)Math.Sqrt(sum / count) : 0):F1} dB, crête {Db(peak):F1} dB, {count / CH / (double)SR:F1}s");
     }
+}
+else if (args[0] == "spotiduck")
+{
+    // Test du micro avec « Baisser le vrai Spotify » : la musique captée, remontée ×1000, garde-t-elle son niveau ?
+    int pid = System.Diagnostics.Process.GetProcessesByName("Spotify").OrderBy(p => p.StartTime).First().Id;
+    async Task<float> Measure(float gain)
+    {
+        var rec = await new WasapiRecorderBuilder().WithProcessLoopback((uint)pid, ProcessLoopbackMode.IncludeTargetProcessTree).WithFormat(fmt).BuildAsync();
+        double sum = 0; long count = 0;
+        rec.DataAvailable += (data, _, _, _) =>
+        {
+            var f = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(data);
+            foreach (var x in f) sum += x * gain * x * gain;
+            count += f.Length;
+        };
+        rec.StartRecording(); Thread.Sleep(1500); rec.StopRecording(); rec.Dispose();
+        return Db(count > 0 ? (float)Math.Sqrt(sum / count) : 0);
+    }
+    var ducker = new SpotiMic.SpotifyDucker();
+    Console.WriteLine($"Spotify normal          : capture {await Measure(1):F1} dB");
+    ducker.Duck(null);
+    try { Console.WriteLine($"Spotify baissé ({ducker.DuckedCount} session) : capture ×1000 {await Measure(1 / SpotiMic.SpotifyDucker.Factor):F1} dB"); }
+    finally { ducker.Restore(); }
+    Console.WriteLine($"Spotify remis           : capture {await Measure(1):F1} dB");
 }
 else if (args[0] == "endpoint")
 {

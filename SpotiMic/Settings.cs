@@ -22,6 +22,10 @@ public sealed class Settings
     public int GateThresholdDb { get; set; } = -45; // -70 à -20
     public bool VoiceDenoise { get; set; } = true;
     public int DenoiseStrictness { get; set; } = 60; // 0-95 : probabilité de voix minimale (%)
+    /// <summary>Pendant le test du micro : baisser le vrai Spotify dans tes oreilles (tu n'entends que ce que reçoit Discord).</summary>
+    public bool MuteSpotifyWhileTesting { get; set; }
+    /// <summary>Volume Spotify (mélangeur Windows) d'avant le test, tant qu'il est baissé ; sert à le remettre après un arrêt brutal.</summary>
+    public float? SpotifyVolumeBeforeTest { get; set; }
 
     private static string PathFile => Path.Combine(AppContext.BaseDirectory, "settings.json");
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
