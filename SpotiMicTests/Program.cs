@@ -197,6 +197,24 @@ if (args.Length == 0 || args[0] is "offline" or "policy")
     var d8 = dec(avec, casque, pc, casque, casque, false);
     Check("Rien ne change → rien ne bouge", d8.Mic == casque && !d8.Reconnected, $"{d8.Mic}");
 }
+if (args.Length == 0 || args[0] is "offline" or "hotkey")
+{
+    // Raccourci : texte stocké ↔ touches, et combinaisons refusées
+    bool p1 = Hotkey.TryParse("Ctrl+Alt+M", out uint m1, out uint v1);
+    Check("Raccourci : Ctrl+Alt+M lu", p1 && m1 == (Hotkey.ModControl | Hotkey.ModAlt) && v1 == (uint)Keys.M, $"mods {m1}, vk {v1}");
+    Check("Raccourci : vide = aucun", !Hotkey.TryParse("", out _, out _), "");
+    Check("Raccourci : modificateurs seuls refusés", !Hotkey.TryParse("Ctrl+Alt", out _, out _), "");
+    Check("Raccourci : deux touches refusées", !Hotkey.TryParse("Ctrl+A+B", out _, out _), "");
+    string f = Hotkey.Format(Keys.F9, Keys.Control | Keys.Shift);
+    Check("Raccourci : capture → texte relu à l'identique", f == "Ctrl+Shift+F9" && Hotkey.TryParse(f, out _, out uint v2) && v2 == (uint)Keys.F9, f);
+    Check("Raccourci : chiffre affiché proprement", string.Join(" ", Hotkey.DisplayParts("Ctrl+Shift+D5")) == "Ctrl Maj 5",
+          string.Join(" ", Hotkey.DisplayParts("Ctrl+Shift+D5")));
+    Check("Raccourci : lettre seule refusée", Hotkey.Problem(Keys.M, Keys.None) != null, Hotkey.Problem(Keys.M, Keys.None) ?? "");
+    Check("Raccourci : Maj+lettre refusé", Hotkey.Problem(Keys.M, Keys.Shift) != null, Hotkey.Problem(Keys.M, Keys.Shift) ?? "");
+    Check("Raccourci : F9 seul accepté", Hotkey.Problem(Keys.F9, Keys.None) == null, "");
+    Check("Raccourci : Alt+F4 refusé", Hotkey.Problem(Keys.F4, Keys.Alt) != null, "");
+    Check("Raccourci : Ctrl+Alt+M accepté", Hotkey.Problem(Keys.M, Keys.Control | Keys.Alt) == null, "");
+}
 if (args.Length > 0 && args[0] == "startup")
 {
     // Inscription au démarrage avec un nom de test (supprimé à la fin), jamais l'entrée réelle « SpotiMic »

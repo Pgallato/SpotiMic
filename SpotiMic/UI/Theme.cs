@@ -115,4 +115,7 @@ public static class Glyphs
     public const string ChevronDown = "";
     public const string Headset = "";
     public const string Sync = "";
+    public const string Settings = "\uE713";
+    public const string Keyboard = "\uE765";
+    public const string Reset = "\uE72C";
 }

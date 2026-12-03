@@ -299,7 +299,7 @@ public static class Keycaps
     public static float Draw(Graphics g, string shortcut, Font font, float x, float y, float h)
     {
         float s = g.DpiX / 96f, x0 = x;
-        foreach (var key in shortcut.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var key in Hotkey.DisplayParts(shortcut))
         {
             float w = Math.Max(h, g.MeasureString(key, font).Width + 8 * s);
             var cap = new RectangleF(x, y, w, h);
@@ -313,6 +313,152 @@ public static class Keycaps
             x += w + 4 * s;
         }
         return x - x0 - 4 * s;
+    }
+
+    /// <summary>Largeur qu'occuperaient les touches, sans les dessiner.</summary>
+    public static float Measure(Graphics g, string shortcut, Font font, float h)
+    {
+        float s = g.DpiX / 96f, w = 0;
+        foreach (var key in Hotkey.DisplayParts(shortcut))
+            w += Math.Max(h, g.MeasureString(key, font).Width + 8 * s) + 4 * s;
+        return Math.Max(0, w - 4 * s);
+    }
+}
+
+/// <summary>
+/// Champ « raccourci » : clic, puis on appuie sur la combinaison voulue.
+/// Échap annule, Suppr / Retour arrière seuls retirent le raccourci.
+/// </summary>
+public class HotkeyBox : PaintedControl
+{
+    private string _value = "";
+    private bool _recording, _hover;
+    private string? _error;
+    private readonly Font _keys = Theme.Semi(8f);
+    private readonly Font _hint = Theme.Ui(8.5f);
+    private readonly System.Windows.Forms.Timer _errorTimer = new() { Interval = 1600 };
+
+    /// <summary>Combinaison choisie (texte stocké, ou "" pour aucun raccourci). À valider par le parent.</summary>
+    public event EventHandler<string>? HotkeyChosen;
+    /// <summary>Début / fin de capture (le parent libère le raccourci global pendant la capture).</summary>
+    public event EventHandler? RecordingChanged;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Value { get => _value; set { _value = value ?? ""; Invalidate(); } }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Recording => _recording;
+
+    public HotkeyBox()
+    {
+        SetStyle(ControlStyles.Selectable, true);
+        Size = new Size(150, 32);
+        Cursor = Cursors.Hand;
+        _errorTimer.Tick += (_, _) => { _errorTimer.Stop(); _error = null; Invalidate(); };
+        Disposed += (_, _) => _errorTimer.Dispose();
+    }
+
+    public void StartRecording()
+    {
+        if (_recording) return;
+        Focus();
+        _recording = true;
+        _error = null;
+        Invalidate();
+        RecordingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void StopRecording()
+    {
+        if (!_recording) return;
+        _recording = false;
+        _error = null;
+        Invalidate();
+        RecordingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Affiche brièvement un message d'erreur dans le champ.</summary>
+    public void Flash(string message)
+    {
+        _error = message;
+        _errorTimer.Stop(); _errorTimer.Start();
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left) { if (_recording) StopRecording(); else StartRecording(); }
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnLostFocus(EventArgs e) { StopRecording(); base.OnLostFocus(e); }
+    protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (!_recording)
+        {
+            if (keyData is Keys.Enter or Keys.Space) { StartRecording(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+        // En capture, toutes les touches sont pour nous (Tab, Alt, F10, flèches…)
+        Keys key = keyData & Keys.KeyCode, mods = keyData & Keys.Modifiers;
+        if (Hotkey.IsModifier(key)) { _error = null; Invalidate(); return true; }
+        if (mods == Keys.None && key == Keys.Escape) { StopRecording(); return true; }
+        if (mods == Keys.None && key is Keys.Back or Keys.Delete) { Choose(""); return true; }
+
+        if (Hotkey.Problem(key, mods) is { } problem) { Flash(problem); return true; }
+        Choose(Hotkey.Format(key, mods));
+        return true;
+    }
+
+    private void Choose(string hk)
+    {
+        StopRecording();
+        HotkeyChosen?.Invoke(this, hk);
+    }
+
+    // Relâcher Alt ne doit pas ouvrir le menu système pendant la capture
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        if (_recording) { e.Handled = true; Invalidate(); }
+        base.OnKeyUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(ParentBg);
+        Theme.Smooth(g);
+        var box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        using (var p = Theme.Round(box, 8 * S))
+        {
+            using (var b = new SolidBrush(_recording ? Theme.Raised : _hover ? Theme.Hover : Theme.Raised)) g.FillPath(b, p);
+            var border = _error != null ? Theme.Error : _recording ? Theme.Accent : Focused ? Theme.Muted : Theme.Track;
+            using var pen = new Pen(border, _recording || _error != null ? 1.5f * S : 1f);
+            g.DrawPath(pen, p);
+        }
+
+        float kh = 21 * S;
+        string? text = null;
+        Color textColor = Theme.Muted;
+        string caps = _value;
+        if (_error != null) { text = _error; textColor = Theme.Error; caps = ""; }
+        else if (_recording)
+        {
+            caps = Hotkey.Format(Keys.None, ModifierKeys);
+            if (caps == "") { text = "Appuie sur les touches…"; textColor = Theme.Accent; }
+        }
+        else if (caps == "") { text = "Aucun"; textColor = Theme.Faint; }
+
+        if (text != null)
+            Theme.TextA(g, text, _hint, new RectangleF(4 * S, 0, Width - 8 * S, Height - 1), textColor, StringAlignment.Center);
+        else
+        {
+            float w = Keycaps.Measure(g, caps, _keys, kh);
+            Keycaps.Draw(g, caps, _keys, (Width - w) / 2f, (Height - kh) / 2f, kh);
+        }
     }
 }
 
@@ -355,6 +501,48 @@ public class IconButton : PaintedControl
                 g.FillPath(b, p);
         var c = _over ? (Danger ? Color.White : Theme.Text) : GlyphColor;
         Theme.Glyph(g, _glyph, Font, new RectangleF(0, 1, Width, Height), c);
+    }
+}
+
+/// <summary>Bouton texte arrondi ; <see cref="Danger"/> le passe en rouge (action à confirmer).</summary>
+public class TextButton : PaintedControl
+{
+    private bool _over, _down, _danger;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Danger { get => _danger; set { _danger = value; Invalidate(); } }
+
+    public TextButton()
+    {
+        SetStyle(ControlStyles.Selectable, true);
+        Font = Theme.Semi(9f);
+        Size = new Size(110, 32);
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+    protected override void OnMouseEnter(EventArgs e) { _over = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _over = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Focus(); Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode is Keys.Space or Keys.Enter) OnClick(EventArgs.Empty); base.OnKeyDown(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(ParentBg);
+        Theme.Smooth(g);
+        var fill = _danger ? Theme.Blend(Theme.Raised, Theme.Error, _down ? 0.45f : _over ? 0.32f : 0.2f)
+                           : _down ? Theme.Raised : _over ? Theme.Hover : Theme.Raised;
+        var border = _danger ? Theme.Error : Focused || _over ? Theme.Muted : Theme.Track;
+        using (var p = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 8 * S))
+        {
+            using (var b = new SolidBrush(fill)) g.FillPath(b, p);
+            using var pen = new Pen(border, 1f);
+            g.DrawPath(pen, p);
+        }
+        Theme.TextA(g, Text, Font, new RectangleF(4 * S, 0, Width - 8 * S, Height - 1),
+            _danger ? Color.White : Theme.Text, StringAlignment.Center);
     }
 }
 

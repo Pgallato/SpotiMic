@@ -40,6 +40,10 @@ public sealed class MainForm : Form
     private readonly ModernSlider _denSlider = new();
     private readonly Label _denSub = new();
     private readonly System.Windows.Forms.Timer _meterTimer = new() { Interval = 50 };
+    private readonly HotkeyBox _hotkeyBox = new();
+    private readonly Label _hotkeySub = new();
+    private string? _hotkeyError; // raccourci refusé par Windows (pris par une autre app)
+    private string _engineStatus = "";
 
     private bool _musicOn;
     private bool _quitting;
@@ -77,7 +81,8 @@ public sealed class MainForm : Form
         BuildTabs();
         BuildVoicePage();
         BuildMicsPage();
-        BuildSettingsPage();
+        BuildDiscordPage();
+        BuildAppPage();
 
         float s = DeviceDpi / 96f;
         if (Math.Abs(s - 1) > 0.01f) Scale(new SizeF(s, s));
@@ -107,7 +112,7 @@ public sealed class MainForm : Form
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Toggle(); };
         _tray.DoubleClick += (_, _) => ShowWindow();
 
-        _engine.StatusChanged += s => BeginInvokeSafe(() => SetStatus(s));
+        _engine.StatusChanged += s => BeginInvokeSafe(() => { _engineStatus = s; SetStatus(s); });
 
         MigrateMicSettings();
         UpdateUi();
@@ -193,6 +198,7 @@ public sealed class MainForm : Form
         _tabs.Add(Glyphs.Equalizer, "Voix");
         _tabs.Add(Glyphs.Mic, "Micros");
         _tabs.Add(Glyphs.Headset, "Discord");
+        _tabs.Add(Glyphs.Settings, "Réglages");
         _tabs.SelectedIndexChanged += (_, _) => ShowPage(_tabs.SelectedIndex);
         Controls.Add(_tabs);
     }
@@ -313,7 +319,7 @@ public sealed class MainForm : Form
         page.Controls.Add(card);
     }
 
-    private void BuildSettingsPage()
+    private void BuildDiscordPage()
     {
         var page = NewPage();
         var card = new Card();
@@ -350,15 +356,100 @@ public sealed class MainForm : Form
             card.Controls.AddRange([n, l]);
         }
         page.Controls.Add(card);
+    }
 
+    private void BuildAppPage()
+    {
+        var page = NewPage();
         var app = new Card();
-        app.SetBounds(0, 228, CW, 66);
+        app.SetBounds(0, 0, CW, 196);
+
+        // Raccourci global : clic sur le champ puis la combinaison voulue
+        _hotkeyBox.Value = _settings.Hotkey;
+        SettingRow(app, 16, Glyphs.Keyboard, Theme.Accent, "Raccourci", _hotkeySub, "", _hotkeyBox);
+        _hotkeyBox.Top = 16 + 4; // centré sur la tuile d'icône
+        _hotkeyBox.RecordingChanged += (_, _) => HotkeyRecordingChanged();
+        _hotkeyBox.HotkeyChosen += (_, hk) => ChangeHotkey(hk);
+        _tips.SetToolTip(_hotkeyBox, "Clique puis appuie sur la combinaison voulue.\nÉchap : annuler · Suppr : aucun raccourci");
+        app.Controls.Add(Sep(66));
+
         // Lancer avec Windows (en fond, sans fenêtre) — l'état vient du registre, pas de settings.json
         _startupSwitch.Checked = !Program.Preview && StartupManager.IsEnabled(StartupName, Application.ExecutablePath);
         _startupSwitch.CheckedChanged += (_, _) => SetStartup(_startupSwitch.Checked);
-        SettingRow(app, 14, Glyphs.Power, Theme.Accent, "Lancer avec Windows", new Label(),
+        SettingRow(app, 80, Glyphs.Power, Theme.Accent, "Lancer avec Windows", new Label(),
                    "En fond, juste l'icône près de l'horloge", _startupSwitch);
+        app.Controls.Add(Sep(132));
+
+        // Tout remettre par défaut : 1er clic = demande de confirmation, 2ᵉ clic = c'est fait
+        _resetBtn.Text = "Réinitialiser";
+        SettingRow(app, 146, Glyphs.Reset, Theme.Warn, "Réglages par défaut", _resetSub, "", _resetBtn);
+        _resetBtn.Top = 146 + 4;
+        _resetBtn.Click += (_, _) => ResetClicked();
+        _resetBtn.LostFocus += (_, _) => { if (_resetBtn.Danger) ResetIdle(); };
+        _resetTimer.Tick += (_, _) => ResetIdle();
+        _tips.SetToolTip(_resetBtn, "Volumes, options de ta voix, raccourci et micro par défaut.\n" +
+                                    "L'historique des micros et « Lancer avec Windows » sont conservés.");
         page.Controls.Add(app);
+        UpdateHotkeySub();
+        ResetIdle();
+    }
+
+    // ---------- Réglages par défaut ----------
+
+    private readonly TextButton _resetBtn = new();
+    private readonly Label _resetSub = new();
+    private readonly System.Windows.Forms.Timer _resetTimer = new() { Interval = 4000 };
+
+    private void ResetClicked()
+    {
+        _resetTimer.Stop();
+        if (!_resetBtn.Danger)
+        {
+            _resetBtn.Danger = true;
+            _resetBtn.Text = "Confirmer";
+            (_resetSub.Text, _resetSub.ForeColor) = ("Clique encore pour confirmer", Theme.Warn);
+            _resetTimer.Start();
+            return;
+        }
+        ResetSettings();
+        ResetIdle();
+        (_resetSub.Text, _resetSub.ForeColor) = ("Réglages par défaut rétablis ✓", Theme.Accent);
+        _resetTimer.Start();
+    }
+
+    private void ResetIdle()
+    {
+        _resetTimer.Stop();
+        _resetBtn.Danger = false;
+        _resetBtn.Text = "Réinitialiser";
+        (_resetSub.Text, _resetSub.ForeColor) = ("Volumes, voix, raccourci, micro", Theme.Muted);
+    }
+
+    /// <summary>
+    /// Remet les valeurs d'usine en passant par les contrôles (chacun enregistre et applique son réglage).
+    /// L'historique des micros, le câble et le lancement avec Windows ne bougent pas.
+    /// </summary>
+    private void ResetSettings()
+    {
+        var d = new Settings();
+        _musicVol.Value = d.MusicVolume;
+        _micVol.Value = d.MicVolume;
+        _agcSwitch.Checked = d.VoiceAgc;
+        _gateSwitch.Checked = d.VoiceGate;
+        _gateSlider.Value = d.GateThresholdDb + 70;
+        _denSwitch.Checked = d.VoiceDenoise;
+        _denSlider.Value = d.DenoiseStrictness;
+        VoiceChanged();
+
+        if (_settings.Hotkey != d.Hotkey) ChangeHotkey(d.Hotkey); // signale lui-même s'il est déjà pris
+
+        if ((_settings.DefaultMicId ?? "") != "")
+        {
+            _settings.DefaultMicId = ""; // micro de Windows
+            _settings.Save();
+            _lastDefaultTarget = null;   // on y passe tout de suite
+            CheckDevices(forceRefresh: true);
+        }
     }
 
     private readonly System.Windows.Forms.Timer _copiedTimer = new() { Interval = 1600 };
@@ -823,11 +914,62 @@ public sealed class MainForm : Form
         Bounds = new Rectangle(area.X + (area.Width - size.Width) / 2,
                                area.Y + Math.Max(0, (area.Height - size.Height) / 2), size.Width, size.Height);
 
-        if (!Program.Preview && TryParseHotkey(_settings.Hotkey, out uint mods, out uint vk))
+        if (!RegisterHotkey(_settings.Hotkey))
+            BeginInvokeSafe(() =>
+            {
+                _hotkeyError = "Déjà pris par une autre app";
+                UpdateHotkeySub();
+                SetStatus($"Erreur : raccourci {string.Join("+", Hotkey.DisplayParts(_settings.Hotkey))} déjà utilisé");
+            });
+    }
+
+    // ---------- Raccourci global ----------
+
+    /// <summary>Enregistre le raccourci auprès de Windows ("" = aucun). False si une autre app l'a déjà.</summary>
+    private bool RegisterHotkey(string hk)
+    {
+        if (Program.Preview || !IsHandleCreated) return true;
+        UnregisterHotKey(Handle, HotkeyId);
+        if (!Hotkey.TryParse(hk, out uint mods, out uint vk)) return true; // vide ou illisible : pas de raccourci
+        return RegisterHotKey(Handle, HotkeyId, mods | MOD_NOREPEAT, vk);
+    }
+
+    /// <summary>Pendant la capture, on libère le raccourci actuel pour pouvoir le retaper.</summary>
+    private void HotkeyRecordingChanged()
+    {
+        if (_hotkeyBox.Recording) { if (!Program.Preview) UnregisterHotKey(Handle, HotkeyId); }
+        else RegisterHotkey(_settings.Hotkey);
+        UpdateHotkeySub();
+    }
+
+    private void ChangeHotkey(string hk)
+    {
+        if (!RegisterHotkey(hk))
         {
-            if (!RegisterHotKey(Handle, HotkeyId, mods | MOD_NOREPEAT, vk))
-                BeginInvokeSafe(() => SetStatus($"Erreur : raccourci {_settings.Hotkey} déjà utilisé"));
+            RegisterHotkey(_settings.Hotkey); // on garde l'ancien
+            _hotkeyBox.Flash("Déjà pris par une autre app");
+            return;
         }
+        _settings.Hotkey = hk;
+        _settings.Save();
+        _hotkeyBox.Value = hk;
+        _hero.Hotkey = hk;
+        _hero.Invalidate();
+        if (_hotkeyError != null)
+        {
+            _hotkeyError = null;
+            if (_status.Text.Contains("raccourci")) SetStatus(_engineStatus); // efface l'erreur affichée au démarrage
+        }
+        UpdateHotkeySub();
+    }
+
+    private void UpdateHotkeySub()
+    {
+        (_hotkeySub.Text, _hotkeySub.ForeColor) =
+            _hotkeyBox.Recording ? ("Échap : annuler · Suppr : aucun", Theme.Accent) :
+            _hotkeyError != null ? (_hotkeyError, Theme.Error) :
+            _settings.Hotkey == "" ? ("Aucun · clic sur l'icône ou la carte", Theme.Muted) :
+            ("Musique ON/OFF, même en jeu", Theme.Muted);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -870,29 +1012,9 @@ public sealed class MainForm : Form
         base.WndProc(ref m);
     }
 
-    private static bool TryParseHotkey(string s, out uint mods, out uint vk)
-    {
-        mods = 0; vk = 0;
-        foreach (var part in s.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            switch (part.ToLowerInvariant())
-            {
-                case "ctrl": case "control": mods |= MOD_CONTROL; break;
-                case "alt": mods |= MOD_ALT; break;
-                case "shift": mods |= MOD_SHIFT; break;
-                case "win": mods |= MOD_WIN; break;
-                default:
-                    if (Enum.TryParse<Keys>(part, true, out var k)) vk = (uint)k;
-                    else return false;
-                    break;
-            }
-        }
-        return vk != 0;
-    }
-
     private const int WM_HOTKEY = 0x0312, WM_NCCALCSIZE = 0x0083, WM_NCHITTEST = 0x0084;
     private static readonly IntPtr HTCLIENT = 1, HTCAPTION = 2;
-    private const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_NOREPEAT = 0x4000;
+    private const uint MOD_NOREPEAT = 0x4000;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
 
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);

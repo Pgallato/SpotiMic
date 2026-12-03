@@ -31,12 +31,12 @@ Paramètres → Voix et vidéo :
    sinon la musique se coupe entre deux phrases. (En Push-to-talk, la musique ne passe que quand tu appuies.)
 
 ## Utilisation
-- **Ctrl+Alt+M** (partout, même en jeu), le gros bouton rond (ou n'importe où sur la carte du haut), ou **clic gauche sur l'icône** près de l'horloge.
+- **Ctrl+Alt+M** (partout, même en jeu ; modifiable dans l'onglet **Réglages**), le gros bouton rond (ou n'importe où sur la carte du haut), ou **clic gauche sur l'icône** près de l'horloge.
 - La carte du haut montre en direct ce que Discord reçoit : musique en haut (verte si envoyée), voix en bas (bleue si elle passe), gris sinon.
 - Toggle OFF : seule ta voix passe. Toggle ON : voix + Spotify.
 - Fermer la fenêtre la réduit dans la barre des tâches ; « Quitter » via clic droit sur l'icône.
 - Tu continues d'entendre Spotify normalement dans ton casque ; les voix Discord et le son des jeux ne sont **pas** envoyés.
-- **Lancer avec Windows** (interrupteur dans l'onglet Discord, ou clic droit sur l'icône) : SpotiMic démarre en fond,
+- **Lancer avec Windows** (interrupteur dans l'onglet Réglages, ou clic droit sur l'icône) : SpotiMic démarre en fond,
   sans fenêtre, juste l'icône près de l'horloge. Relancer l'app (menu Démarrer, recherche) réaffiche sa fenêtre.
 
 ## Micros
@@ -56,11 +56,16 @@ Paramètres → Voix et vidéo :
 
 ## Réglages
 `settings.json` à côté de l'exe (créé automatiquement) : volumes, micros (par défaut + historique), options de voix,
-`"Hotkey": "Ctrl+Alt+M"` (ex. `"Ctrl+Shift+F9"`, relancer l'app après modification).
+`"Hotkey"` (raccourci, plus simple à changer dans l'onglet **Réglages** : clic sur le champ puis la combinaison ;
+Échap annule, Suppr retire le raccourci ; une lettre seule ou Maj+lettre est refusée pour ne pas bloquer la frappe).
+
+**Réglages par défaut** (onglet Réglages, bouton « Réinitialiser » puis « Confirmer ») : remet les volumes,
+les options de ta voix, le raccourci (Ctrl+Alt+M) et le micro par défaut (celui de Windows).
+L'historique des micros et « Lancer avec Windows » sont conservés.
 
 ## Tests
 ```
-dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits, choix du micro)
+dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits, choix du micro, raccourci)
 dotnet run --project SpotiMicTests -- live 5  # mesure ce qui arrive sur CABLE Output
 dotnet run --project SpotiMicTests -- mic 8   # écoute le micro + le câble et analyse l'anti-bruits
 dotnet run --project SpotiMicTests -- startup # inscription au démarrage (entrée de test, supprimée ensuite)
