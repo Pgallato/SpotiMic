@@ -22,13 +22,18 @@ public sealed class MainForm : Form
     private readonly ModernSlider _micVol = new();
     private readonly Label _musicPct = new();
     private readonly Label _micPct = new();
+    private readonly DarkCombo _defaultCombo = new();
     private readonly DarkCombo _micCombo = new();
-    private readonly DarkCombo _outCombo = new();
+    private readonly LevelBar _micLevel = new();
     private readonly ToggleSwitch _agcSwitch = new();
     private readonly ToggleSwitch _gateSwitch = new();
     private readonly ModernSlider _gateSlider = new();
     private readonly Label _gateSub = new();
     private readonly Label _discordHint = new();
+    private readonly System.Windows.Forms.Timer _deviceTimer = new() { Interval = 2000 };
+    private string _deviceSig = "";
+    private string? _lastDefaultTarget; // pour détecter le retour du micro par défaut
+    private bool _firstCheck = true;
     private readonly ToggleSwitch _denSwitch = new();
     private readonly ModernSlider _denSlider = new();
     private readonly Label _denSub = new();
@@ -40,7 +45,12 @@ public sealed class MainForm : Form
     private const int HotkeyId = 0xB00B;
     private const int W = 420, M = 20, CW = W - 2 * M;
 
-    private sealed record DeviceItem(string Id, string Name) { public override string ToString() => Name; }
+    /// <summary>Ligne d'une liste de micros : pastille d'état + nom + détail (« utilisé », « vu il y a 2 h »…).</summary>
+    private sealed record MicRow(string Id, string Title, string? Detail, Color? Dot,
+                                 bool Glow = false, bool Dim = false, Color? DetailColor = null) : IComboRow
+    {
+        public override string ToString() => Title;
+    }
 
     public MainForm()
     {
@@ -147,7 +157,11 @@ public sealed class MainForm : Form
             {
                 _gateSlider.LevelActive = v.GateOpen;
                 _gateSlider.Level = Math.Clamp((v.LevelDb + 70f) / 50f, 0f, 1f);
+                // Vumètre du micro : vert quand ta voix passe vraiment (porte + anti-bruits ouverts)
+                _micLevel.Level = Math.Clamp((v.LevelDb + 70f) / 60f, 0f, 1f);
+                _micLevel.Active = v.GateOpen && (_engine.Denoiser is not { } dn || !_denSwitch.Checked || dn.VoiceGateOpen);
             }
+            else _micLevel.Level = 0;
             if (_engine.Denoiser is { } d)
             {
                 float p = d.VoiceProbability;
@@ -160,16 +174,37 @@ public sealed class MainForm : Form
         // ---- Carte périphériques ----
         var devCard = new Card();
         devCard.SetBounds(M, 642, CW, 196);
-        var devHead = new Label().Set("PÉRIPHÉRIQUES", Theme.Ui(8f, FontStyle.Bold), Theme.Muted, 20, 16);
-        var lMicDev = new Label().Set("Ton micro", Theme.Ui(9f), Theme.Muted, 20, 40);
-        _micCombo.SetBounds(20, 64, CW - 40, 28);
-        var lOut = new Label().Set("Sortie (câble virtuel)", Theme.Ui(9f), Theme.Muted, 20, 100);
-        _outCombo.SetBounds(20, 124, CW - 40, 28);
-        _micCombo.SelectedIndexChanged += (_, _) => DevicesChanged();
-        _outCombo.SelectedIndexChanged += (_, _) => DevicesChanged();
-        var lDiscord = new Label().Set("Discord :", Theme.Ui(8.5f), Theme.Muted, 20, 164);
-        _discordHint.Set("", Theme.Ui(8.5f, FontStyle.Bold), Theme.Accent, 20 + lDiscord.PreferredWidth, 164);
-        devCard.Controls.AddRange([devHead, lMicDev, _micCombo, lOut, _outCombo, lDiscord, _discordHint]);
+        var devHead = new Label().Set("MICROS", Theme.Ui(8f, FontStyle.Bold), Theme.Muted, 20, 16);
+        var lDef = new Label().Set("Micro par défaut", Theme.Ui(9f), Theme.Muted, 20, 38);
+        var sDef = new Label().Set("· repris dès qu'il est branché", Theme.Ui(8f), Theme.Blend(Theme.Muted, Theme.Card, 0.35f), 0, 39);
+        sDef.Left = 20 + lDef.PreferredWidth + 2;
+        _defaultCombo.SetBounds(20, 60, CW - 40, 28);
+        var lNow = new Label().Set("Utilisé maintenant", Theme.Ui(9f), Theme.Muted, 20, 98);
+        _micCombo.SetBounds(20, 120, CW - 40, 28);
+        _micLevel.SetBounds(21, 152, CW - 42, 4);
+        _defaultCombo.SelectedIndexChanged += (_, _) => DefaultMicChanged();
+        _micCombo.SelectedIndexChanged += (_, _) => CurrentMicChanged();
+        // Clic droit sur la liste « par défaut » : oublier un micro de l'historique (sauf celui utilisé)
+        var forget = new ContextMenuStrip
+        {
+            Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()),
+            ForeColor = Theme.Text, Font = Theme.Ui(9.5f), ShowImageMargin = false,
+        };
+        forget.Opening += (_, e) =>
+        {
+            forget.Items.Clear();
+            foreach (var k in _settings.KnownMics.Where(k => k.Id != _settings.MicDeviceId).OrderByDescending(k => k.LastSeen))
+            {
+                string id = k.Id;
+                var it = forget.Items.Add($"Oublier « {k.Name} »", null, (_, _) => ForgetMic(id));
+                it.ForeColor = Theme.Text; it.Padding = new Padding(6, 4, 6, 4);
+            }
+            e.Cancel = forget.Items.Count == 0;
+        };
+        _defaultCombo.ContextMenuStrip = forget;
+        var lDiscord = new Label().Set("Discord :", Theme.Ui(8.5f), Theme.Muted, 20, 168);
+        _discordHint.Set("", Theme.Ui(8f, FontStyle.Bold), Theme.Accent, 20 + lDiscord.PreferredWidth, 169);
+        devCard.Controls.AddRange([devHead, lDef, sDef, _defaultCombo, lNow, _micCombo, _micLevel, lDiscord, _discordHint]);
 
         Controls.AddRange([title, subtitle, _status, _mainCard, volCard, voiceCard, devCard]);
 
@@ -191,11 +226,12 @@ public sealed class MainForm : Form
 
         _engine.StatusChanged += s => BeginInvokeSafe(() => SetStatus(s));
 
-        FillDevices();
-        UpdateDiscordHint();
+        MigrateMicSettings();
         UpdateUi();
         _loading = false;
-        RestartEngine();
+        CheckDevices(); // choisit le micro (par défaut s'il est branché), remplit les listes, démarre l'audio
+        _deviceTimer.Tick += (_, _) => CheckDevices();
+        _deviceTimer.Start();
     }
 
     private void UpdatePct()
@@ -248,41 +284,186 @@ public sealed class MainForm : Form
 
     // ---------- Périphériques ----------
 
-    private void FillDevices()
-    {
-        Fill(_micCombo, AudioEngine.GetDevices(DataFlow.Capture)
-                .Where(d => !AudioEngine.IsCable(d.FriendlyName)),
-             _settings.MicDeviceId, n => n.Contains("BlackShark", StringComparison.OrdinalIgnoreCase), allowAny: true);
-        // Sortie : uniquement le câble virtuel — jamais ton casque, sinon tu t'entends en double.
-        Fill(_outCombo, AudioEngine.GetDevices(DataFlow.Render).Where(d => AudioEngine.IsCable(d.FriendlyName)),
-             _settings.OutputDeviceId, AudioEngine.IsMainCable, allowAny: true);
-    }
+    // ---------- Micros ----------
 
-    private static void Fill(ComboBox cb, IEnumerable<MMDevice> devices, string? savedId, Func<string, bool> prefer, bool allowAny)
-    {
-        cb.Items.Clear();
-        foreach (var d in devices) cb.Items.Add(new DeviceItem(d.ID, d.FriendlyName));
-        var items = cb.Items.Cast<DeviceItem>().ToList();
-        var pick = items.FirstOrDefault(i => i.Id == savedId)
-                   ?? items.FirstOrDefault(i => prefer(i.Name))
-                   ?? (allowAny ? items.FirstOrDefault() : null);
-        if (pick != null) cb.SelectedItem = pick;
-    }
+    private const string WindowsMicTitle = "Micro de Windows";
 
-    private void DevicesChanged()
+    /// <summary>Premier lancement de cette version : l'ancien micro choisi devient le micro par défaut et entre dans l'historique.</summary>
+    private void MigrateMicSettings()
     {
-        if (_loading) return;
-        _settings.MicDeviceId = (_micCombo.SelectedItem as DeviceItem)?.Id;
-        _settings.OutputDeviceId = (_outCombo.SelectedItem as DeviceItem)?.Id;
+        if (_settings.DefaultMicId != null) return;
+        string old = _settings.MicDeviceId ?? "";
+        _settings.DefaultMicId = old;
+        if (old != "")
+        {
+            _settings.RememberMic(old, _settings.MicDeviceName ?? "Micro", used: true);
+            _settings.KnownMics[^1].LastSeen = default; // date réelle inconnue → affiché « débranché »
+        }
         _settings.Save();
-        RestartEngine();
-        UpdateDiscordHint();
     }
 
-    /// <summary>Nom exact du "micro" à choisir dans Discord : la sortie du câble sélectionné (son nom change parfois).</summary>
+    private static Dictionary<string, string> ConnectedMics() =>
+        AudioEngine.GetDevices(DataFlow.Capture).Where(d => !AudioEngine.IsCable(d.FriendlyName))
+            .GroupBy(d => d.ID).ToDictionary(g => g.Key, g => g.First().FriendlyName);
+
+    /// <summary>Micro que désigne le réglage « par défaut » en ce moment (null s'il est débranché).</summary>
+    private string? DefaultTarget(Dictionary<string, string> connected)
+    {
+        string def = _settings.DefaultMicId ?? "";
+        if (def == "") return AudioEngine.ResolveMic(null);
+        return connected.ContainsKey(def) ? def : null;
+    }
+
+    /// <summary>
+    /// Appelé au démarrage puis toutes les 2 s :
+    ///  1. si le micro par défaut vient d'apparaître (casque rallumé, dongle rebranché, PC redémarré…) → on y passe ;
+    ///  2. si le micro utilisé a disparu → micro par défaut, sinon celui de Windows ;
+    ///  3. on tient l'historique à jour et on rafraîchit les listes si quelque chose a bougé.
+    /// </summary>
+    private void CheckDevices(bool forceRefresh = false)
+    {
+        Dictionary<string, string> connected;
+        string sig;
+        try
+        {
+            connected = ConnectedMics();
+            sig = string.Join("|", connected.Keys.Order()) + "#" +
+                  string.Join("|", AudioEngine.GetDevices(DataFlow.Render).Select(d => d.ID).Order());
+        }
+        catch { return; }
+
+        var decision = MicPolicy.Decide(connected.Keys.ToHashSet(), _settings.DefaultMicId ?? "",
+            AudioEngine.ResolveMic(null), _settings.MicDeviceId, _lastDefaultTarget, _firstCheck);
+        string? current = decision.Mic;
+        _lastDefaultTarget = decision.Target;
+        string? notify = decision.Reconnected && current != null ? connected.GetValueOrDefault(current) : null;
+
+        bool changed = false;
+        if (current != _settings.MicDeviceId) { _settings.MicDeviceId = current; changed = true; }
+        if (current != null && connected.TryGetValue(current, out var curName))
+            changed |= _settings.RememberMic(current, curName, used: true);
+        foreach (var k in _settings.KnownMics.ToList())
+            if (connected.TryGetValue(k.Id, out var n)) changed |= _settings.RememberMic(k.Id, n, used: false);
+        if (changed) _settings.Save();
+
+        bool devicesChanged = sig != _deviceSig;
+        _deviceSig = sig;
+
+        if (Program.Preview) { if (_firstCheck) RestartEngine(); }
+        else
+        {
+            string? wantOut = AudioEngine.ResolveOutput(_settings.OutputDeviceId);
+            if (current != null && wantOut != null &&
+                (!_engine.IsRunning || current != _engine.MicId || wantOut != _engine.OutputId))
+                RestartEngine();
+        }
+
+        if (forceRefresh || devicesChanged || changed || _firstCheck) FillMicLists(connected);
+        if (devicesChanged || _firstCheck) UpdateDiscordHint();
+        _firstCheck = false;
+
+        if (notify != null && !Program.Preview)
+            _tray.ShowBalloonTip(3000, "Micro reconnecté", $"{notify} est de retour : SpotiMic l'utilise à nouveau.", ToolTipIcon.Info);
+    }
+
+    /// <summary>Remplit les deux listes avec pastilles et détails.</summary>
+    private void FillMicLists(Dictionary<string, string> connected)
+    {
+        bool was = _loading;
+        _loading = true; // pas d'événement « choix changé » pendant le remplissage
+        try
+        {
+            string? used = _settings.MicDeviceId;
+            string def = _settings.DefaultMicId ?? "";
+            Color off = Theme.Blend(Theme.Muted, Theme.Card, 0.55f);
+
+            // « Micro par défaut » : celui de Windows + tous les micros déjà utilisés (branchés d'abord)
+            string? winId = AudioEngine.ResolveMic(null);
+            var rows = new List<MicRow>
+            {
+                new("", WindowsMicTitle, winId != null && connected.TryGetValue(winId, out var wn) ? "→ " + Short(wn) : "aucun",
+                    Theme.Muted),
+            };
+            foreach (var k in _settings.KnownMics
+                         .OrderByDescending(k => connected.ContainsKey(k.Id)).ThenByDescending(k => k.LastSeen))
+            {
+                rows.Add(connected.ContainsKey(k.Id)
+                    ? new MicRow(k.Id, k.Name, k.Id == used ? "utilisé" : "branché", Theme.Accent,
+                                 Glow: k.Id == used, DetailColor: k.Id == used ? Theme.Accent : null)
+                    : new MicRow(k.Id, k.Name, k.LastSeen == default ? "débranché" : "vu " + Ago(k.LastSeen), off, Dim: true));
+            }
+            SetItems(_defaultCombo, rows, def);
+
+            // « Utilisé maintenant » : les micros branchés
+            string? target = DefaultTarget(connected);
+            var now = connected.OrderBy(c => c.Value).Select(c => new MicRow(c.Key, c.Value,
+                    def != "" && c.Key == target ? "par défaut" : null,
+                    c.Key == used ? Theme.Accent : off, Glow: c.Key == used)).ToList();
+            SetItems(_micCombo, now, used);
+        }
+        finally { _loading = was; }
+    }
+
+    private static void SetItems(ComboBox cb, List<MicRow> items, string? selectId)
+    {
+        cb.BeginUpdate();
+        cb.Items.Clear();
+        foreach (var i in items) cb.Items.Add(i);
+        cb.SelectedItem = items.FirstOrDefault(i => i.Id == selectId) ?? items.FirstOrDefault();
+        cb.EndUpdate();
+    }
+
+    /// <summary>« Microphone (BlackShark V3 X) » → « BlackShark V3 X ».</summary>
+    private static string Short(string name)
+    {
+        int a = name.IndexOf('('), b = name.LastIndexOf(')');
+        return a >= 0 && b > a + 1 ? name[(a + 1)..b] : name;
+    }
+
+    private static string Ago(DateTime t)
+    {
+        var d = DateTime.Now - t;
+        return d.TotalMinutes < 1 ? "à l'instant"
+             : d.TotalMinutes < 60 ? $"il y a {(int)d.TotalMinutes} min"
+             : d.TotalHours < 24 ? $"il y a {(int)d.TotalHours} h"
+             : d.TotalDays < 7 ? $"il y a {(int)d.TotalDays} j"
+             : $"le {t:dd/MM}";
+    }
+
+    private void DefaultMicChanged()
+    {
+        if (_loading || _defaultCombo.SelectedItem is not MicRow r || r.Id == (_settings.DefaultMicId ?? "")) return;
+        _settings.DefaultMicId = r.Id;
+        _settings.Save();
+        _lastDefaultTarget = null; // s'il est branché, on y passe tout de suite
+        BeginInvokeSafe(() => CheckDevices(forceRefresh: true));
+    }
+
+    private void CurrentMicChanged()
+    {
+        if (_loading || _micCombo.SelectedItem is not MicRow r || r.Id == _settings.MicDeviceId) return;
+        _settings.MicDeviceId = r.Id;
+        _settings.Save();
+        BeginInvokeSafe(() => CheckDevices(forceRefresh: true));
+    }
+
+    private void ForgetMic(string id)
+    {
+        _settings.KnownMics.RemoveAll(k => k.Id == id);
+        if (_settings.DefaultMicId == id)
+        {
+            _settings.DefaultMicId = "";
+            _lastDefaultTarget = DefaultTarget(ConnectedMics()); // ne pas changer de micro pour autant
+        }
+        _settings.Save();
+        CheckDevices(forceRefresh: true);
+    }
+
+    /// <summary>Nom exact du "micro" à choisir dans Discord : la sortie du câble utilisé (son nom change parfois).</summary>
     private void UpdateDiscordHint()
     {
-        string outName = (_outCombo.SelectedItem as DeviceItem)?.Name ?? "";
+        string? outId = _engine.OutputId ?? AudioEngine.ResolveOutput(_settings.OutputDeviceId);
+        string outName = AudioEngine.GetDevices(DataFlow.Render).FirstOrDefault(d => d.ID == outId)?.FriendlyName ?? "";
         int p = outName.IndexOf('(');
         string suffix = p >= 0 ? outName[p..] : "";
         var caps = AudioEngine.GetDevices(DataFlow.Capture).Select(d => d.FriendlyName).Where(AudioEngine.IsCable).ToList();
@@ -301,7 +482,7 @@ public sealed class MainForm : Form
             _engine.SetVoiceOptions(_agcSwitch.Checked, _gateSwitch.Checked, GateDb);
             _engine.SetDenoise(_denSwitch.Checked, DenThreshold);
             if (Program.Preview) { SetStatus("Aperçu (sans audio)"); return; }
-            _engine.Start((_micCombo.SelectedItem as DeviceItem)?.Id, (_outCombo.SelectedItem as DeviceItem)?.Id);
+            _engine.Start(_settings.MicDeviceId, _settings.OutputDeviceId);
         }
         catch (Exception ex)
         {

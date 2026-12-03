@@ -172,7 +172,41 @@ if (args.Length == 0 || args[0] == "offline" || args[0] == "denoise")
         Save("den_in.wav", st); Save("den_out.wav", den);
     }
 }
-if (args.Length == 0 || args[0] is "offline" or "denoise") { }
+if (args.Length == 0 || args[0] is "offline" or "policy")
+{
+    // Scénarios du choix automatique du micro (casque = BlackShark, pc = micro intégré)
+    const string casque = "casque", pc = "pc", autre = "autre";
+    var avec = new HashSet<string> { casque, pc };
+    var sans = new HashSet<string> { pc };
+    var dec = MicPolicy.Decide;
+
+    var d1 = dec(avec, casque, pc, pc, null, true);
+    Check("Démarrage, casque branché → casque", d1.Mic == casque && !d1.Reconnected, $"{d1.Mic}");
+    var d2 = dec(sans, casque, pc, casque, null, true);
+    Check("Démarrage, casque débranché → micro de Windows", d2.Mic == pc, $"{d2.Mic}");
+    var d3 = dec(sans, casque, pc, casque, casque, false);
+    Check("Casque débranché en cours de route → micro de Windows", d3.Mic == pc && !d3.Reconnected, $"{d3.Mic}");
+    var d4 = dec(avec, casque, pc, pc, d3.Target, false);
+    Check("Casque rebranché → retour au casque + notification", d4.Mic == casque && d4.Reconnected, $"{d4.Mic}, notif {d4.Reconnected}");
+    var d5 = dec(avec, casque, pc, pc, d4.Target, false);
+    Check("Choix manuel du micro PC (casque branché) → respecté", d5.Mic == pc && !d5.Reconnected, $"{d5.Mic}");
+    var d6 = dec(new HashSet<string> { pc, autre }, "", autre, pc, pc, false);
+    Check("Par défaut = Windows, Windows change de micro → on suit", d6.Mic == autre && d6.Reconnected, $"{d6.Mic}");
+    var d7 = dec(new HashSet<string>(), casque, null, casque, casque, false);
+    Check("Aucun micro branché → aucun (pas de plantage)", d7.Mic == null, $"{d7.Mic ?? "null"}");
+    var d8 = dec(avec, casque, pc, casque, casque, false);
+    Check("Rien ne change → rien ne bouge", d8.Mic == casque && !d8.Reconnected, $"{d8.Mic}");
+}
+if (args.Length == 0 || args[0] is "offline" or "denoise" or "policy") { }
+else if (args[0] == "resolve")
+{
+    // Quel micro / câble l'app choisirait pour un choix donné (args[1] = id du micro, vide = défaut Windows)
+    string? want = args.Length > 1 ? args[1] : "";
+    using var en = new MMDeviceEnumerator();
+    string Name(string? id) => id == null ? "(aucun)" : en.GetDevice(id).FriendlyName;
+    Console.WriteLine($"Choix « {want} » → micro {Name(AudioEngine.ResolveMic(want))}");
+    Console.WriteLine($"Câble → {Name(AudioEngine.ResolveOutput(null))}");
+}
 else if (args[0] == "mic")
 {
     // Écoute le BlackShark en parallèle (mode partagé) + le câble, puis passe le micro dans l'anti-bruits

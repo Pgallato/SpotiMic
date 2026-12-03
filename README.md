@@ -36,6 +36,14 @@ Paramètres → Voix et vidéo :
 - Fermer la fenêtre la réduit dans la barre des tâches ; « Quitter » via clic droit sur l'icône.
 - Tu continues d'entendre Spotify normalement dans ton casque ; les voix Discord et le son des jeux ne sont **pas** envoyés.
 
+## Micros
+- **Micro par défaut** : choisi parmi tous les micros déjà utilisés par l'app (même débranchés), ou « Micro de Windows ».
+  Dès qu'il est branché (casque rallumé, dongle remis, PC redémarré), SpotiMic y revient tout seul en moins de 2 s
+  et affiche une notification. Clic droit sur la liste → « Oublier » un ancien micro.
+- **Utilisé maintenant** : les micros branchés, avec un vumètre (vert quand ta voix passe vraiment).
+  Si le micro utilisé disparaît, l'app bascule sur le micro par défaut, sinon sur celui de Windows.
+- Le câble virtuel est choisi automatiquement ; le nom à mettre dans Discord est affiché en vert.
+
 ## Ta voix
 - **Gain automatique** : remonte et stabilise ta voix (cible -18 dBFS).
 - **Anti-bruits (IA)** : [RNNoise](https://github.com/xiph/rnnoise) + porte vocale qui ne s'ouvre que sur une voix
@@ -44,12 +52,12 @@ Paramètres → Voix et vidéo :
 - **Porte de bruit** : coupe sous un seuil de volume.
 
 ## Réglages
-`settings.json` à côté de l'exe (créé automatiquement) : volumes, périphériques, options de voix,
+`settings.json` à côté de l'exe (créé automatiquement) : volumes, micros (par défaut + historique), options de voix,
 `"Hotkey": "Ctrl+Alt+M"` (ex. `"Ctrl+Shift+F9"`, relancer l'app après modification).
 
 ## Tests
 ```
-dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits)
+dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits, choix du micro)
 dotnet run --project SpotiMicTests -- live 5  # mesure ce qui arrive sur CABLE Output
 dotnet run --project SpotiMicTests -- mic 8   # écoute le micro + le câble et analyse l'anti-bruits
 ```

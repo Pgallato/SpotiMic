@@ -335,14 +335,108 @@ public class DarkCombo : ComboBox
             g.DrawRectangle(pen, 2, 2, Width - bw - 5, Height - 5);
     }
 
+    private static readonly Font DetailFont = Theme.Ui(8.5f);
+
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         if (e.Index < 0) return;
-        bool sel = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
-        using (var b = new SolidBrush(sel ? Theme.Track : Theme.Hover)) e.Graphics.FillRectangle(b, e.Bounds);
+        bool edit = (e.State & DrawItemState.ComboBoxEdit) != 0;
+        bool sel = (e.State & DrawItemState.Selected) != 0 && !edit;
+        var g = e.Graphics;
+        using (var b = new SolidBrush(sel ? Theme.Track : Theme.Hover)) g.FillRectangle(b, e.Bounds);
         var r = e.Bounds; r.X += 8; r.Width -= 8;
-        TextRenderer.DrawText(e.Graphics, Items[e.Index]?.ToString(), Font, r, Theme.Text,
+        if (edit) r.Width -= SystemInformation.VerticalScrollBarWidth + 4; // la flèche recouvre la droite
+
+        if (Items[e.Index] is not IComboRow row)
+        {
+            TextRenderer.DrawText(g, Items[e.Index]?.ToString(), Font, r, Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            return;
+        }
+
+        // Pastille d'état
+        if (row.Dot is { } dot)
+        {
+            Theme.Smooth(g);
+            float cy = r.Y + r.Height / 2f;
+            if (row.Glow)
+                using (var halo = new SolidBrush(Color.FromArgb(60, dot))) g.FillEllipse(halo, r.X - 2, cy - 6, 12, 12);
+            using (var b = new SolidBrush(dot)) g.FillEllipse(b, r.X + 1, cy - 3.5f, 7, 7);
+            g.SmoothingMode = SmoothingMode.None;
+        }
+        r.X += 18; r.Width -= 18;
+
+        // Détail à droite (muet), titre à gauche (coupé si besoin)
+        int dw = 0;
+        if (!string.IsNullOrEmpty(row.Detail))
+        {
+            dw = TextRenderer.MeasureText(g, row.Detail, DetailFont).Width;
+            var dr = new Rectangle(r.Right - dw - 4, r.Y, dw + 4, r.Height);
+            TextRenderer.DrawText(g, row.Detail, DetailFont, dr, row.DetailColor ?? Theme.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+            dw += 10;
+        }
+        var tr = new Rectangle(r.X, r.Y, Math.Max(0, r.Width - dw), r.Height);
+        TextRenderer.DrawText(g, row.Title, Font, tr, row.Dim ? Theme.Muted : Theme.Text,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>Ligne riche pour <see cref="DarkCombo"/> : pastille, titre, détail à droite.</summary>
+public interface IComboRow
+{
+    string Title { get; }
+    string? Detail { get; }
+    Color? DetailColor { get; }
+    Color? Dot { get; }
+    bool Glow { get; }
+    bool Dim { get; }
+}
+
+/// <summary>Petit vumètre horizontal (niveau 0-1), vert quand <see cref="Active"/>.</summary>
+public class LevelBar : Control
+{
+    private float _level, _shown;
+    private bool _active;
+    private readonly System.Windows.Forms.Timer _anim = new() { Interval = 16 };
+
+    public LevelBar()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        _anim.Tick += (_, _) =>
+        {
+            // Montée rapide, descente douce (comme un vrai vumètre)
+            _shown += (_level - _shown) * (_level > _shown ? 0.6f : 0.15f);
+            Invalidate();
+        };
+        _anim.Start();
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public float Level { get => _level; set => _level = Math.Clamp(value, 0f, 1f); }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool Active { get => _active; set => _active = value; }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(Parent?.BackColor ?? Theme.Card);
+        Theme.Smooth(g);
+        var track = new RectangleF(0, 0, Width - 1, Height - 1);
+        using (var p = Theme.Round(track, Height / 2f)) using (var b = new SolidBrush(Theme.Track)) g.FillPath(b, p);
+        float w = (Width - 1) * _shown;
+        if (w < 1) return;
+        using var fp = Theme.Round(new RectangleF(0, 0, w, Height - 1), Height / 2f);
+        using var fb = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(w, 2), Height),
+            _active ? Theme.Blend(Theme.Accent, Theme.Card, 0.35f) : Theme.Track, _active ? Theme.Accent : Theme.Muted, 0f);
+        g.FillPath(fb, fp);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _anim.Dispose();
+        base.Dispose(disposing);
     }
 }
 

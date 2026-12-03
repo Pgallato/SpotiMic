@@ -78,18 +78,49 @@ public sealed class AudioEngine : IDisposable
         return en.EnumerateAudioEndPoints(flow, DeviceState.Active).ToList();
     }
 
+    /// <summary>Micro réellement utilisé / câble réellement utilisé (null si arrêté).</summary>
+    public string? MicId { get; private set; }
+    public string? OutputId { get; private set; }
+
+    /// <summary>
+    /// Micro à utiliser : celui choisi s'il est branché, sinon le micro par défaut de Windows
+    /// (jamais le câble virtuel). <paramref name="preferredId"/> vide/null = toujours le défaut de Windows.
+    /// </summary>
+    public static string? ResolveMic(string? preferredId)
+    {
+        var mics = GetDevices(DataFlow.Capture).Where(d => !IsCable(d.FriendlyName)).ToList();
+        if (!string.IsNullOrEmpty(preferredId) && mics.Any(d => d.ID == preferredId)) return preferredId;
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            var def = en.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console);
+            if (!IsCable(def.FriendlyName)) return def.ID;
+        }
+        catch { /* aucun micro par défaut */ }
+        return mics.FirstOrDefault()?.ID;
+    }
+
+    /// <summary>Câble à utiliser : celui choisi s'il est présent, sinon le câble principal.</summary>
+    public static string? ResolveOutput(string? preferredId)
+    {
+        var cables = GetDevices(DataFlow.Render).Where(d => IsCable(d.FriendlyName)).ToList();
+        return (cables.FirstOrDefault(d => d.ID == preferredId)
+                ?? cables.FirstOrDefault(d => IsMainCable(d.FriendlyName))
+                ?? cables.FirstOrDefault())?.ID;
+    }
+
     public void Start(string? micId, string? outputId)
     {
         Stop();
         using var en = new MMDeviceEnumerator();
 
-        var cables = GetDevices(DataFlow.Render).Where(d => IsCable(d.FriendlyName)).ToList();
-        MMDevice outDev = (outputId != null ? cables.FirstOrDefault(d => d.ID == outputId) : null)
-            ?? cables.FirstOrDefault(d => IsMainCable(d.FriendlyName))
-            ?? cables.FirstOrDefault()
+        string outResolved = ResolveOutput(outputId)
             ?? throw new InvalidOperationException("câble virtuel VB-Audio introuvable. Est-il installé et activé ?");
-        MMDevice micDev = micId != null ? en.GetDevice(micId)
-            : en.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+        string micResolved = ResolveMic(micId) ?? throw new InvalidOperationException("aucun micro branché");
+        MMDevice outDev = en.GetDevice(outResolved);
+        MMDevice micDev = en.GetDevice(micResolved);
+        MicId = micResolved;
+        OutputId = outResolved;
 
         // Format commun : float, fréquence et canaux de la sortie. Windows convertit les captures (AutoConvertPcm).
         WaveFormat mix;
@@ -184,7 +215,7 @@ public sealed class AudioEngine : IDisposable
         {
             if (_spotifyRecorder == null) return;
             try { _spotifyRecorder.StopRecording(); } catch { }
-            _spotifyRecorder.Dispose();
+            try { _spotifyRecorder.Dispose(); } catch { }
             _spotifyRecorder = null;
             _spotifyPid = 0;
             _spotifyBuffer?.ClearBuffer();
@@ -216,14 +247,16 @@ public sealed class AudioEngine : IDisposable
         DetachSpotify();
         lock (_lock)
         {
+            // Les try/catch couvrent le cas d'un périphérique qui vient d'être débranché.
             try { _micRecorder?.StopRecording(); } catch { }
-            _micRecorder?.Dispose();
+            try { _micRecorder?.Dispose(); } catch { }
             _micRecorder = null;
             try { _output?.Stop(); } catch { }
-            _output?.Dispose();
+            try { _output?.Dispose(); } catch { }
             _output = null;
             Denoiser?.Dispose(); // après l'arrêt de la sortie : plus aucune lecture en cours
             Denoiser = null;
+            MicId = OutputId = null;
         }
     }
 

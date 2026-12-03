@@ -10,6 +10,8 @@
     <PackageReference Include="NAudio" Version="3.3.0" />
     <Compile Include="..\SpotiMic\VoiceProcessor.cs" Link="VoiceProcessor.cs" />
     <Compile Include="..\SpotiMic\NoiseSuppressor.cs" Link="NoiseSuppressor.cs" />
+    <Compile Include="..\SpotiMic\AudioEngine.cs" Link="AudioEngine.cs" />
+    <Compile Include="..\SpotiMic\MicPolicy.cs" Link="MicPolicy.cs" />
     <PackageReference Include="YellowDogMan.RRNoise.NET" Version="0.1.9" />
   </ItemGroup>
 </Project>
