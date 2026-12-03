@@ -1,0 +1,7 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+settings.json
+SpotiMicTests/den_*.wav

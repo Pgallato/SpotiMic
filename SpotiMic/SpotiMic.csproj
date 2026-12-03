@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SpotiMic</AssemblyName>
+    <RootNamespace>SpotiMic</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Product>SpotiMic</Product>
+    <AssemblyTitle>SpotiMic</AssemblyTitle>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio" Version="3.3.0" />
+    <!-- Fournit seulement la DLL native rnnoise.dll (Xiph RNNoise) ; l'appel est fait dans NoiseSuppressor.cs -->
+    <PackageReference Include="YellowDogMan.RRNoise.NET" Version="0.1.9" />
+  </ItemGroup>
+</Project>
