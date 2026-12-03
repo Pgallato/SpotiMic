@@ -22,7 +22,7 @@ et lance `SpotiMic.exe`.
 
 ## Réglages Discord (une seule fois)
 Paramètres → Voix et vidéo :
-1. **Périphérique d'entrée** : celui affiché en vert en bas de la fenêtre de SpotiMic
+1. **Périphérique d'entrée** : celui affiché dans l'onglet **Discord** de SpotiMic (bouton Copier)
    (en général `CABLE Output (VB-Audio Virtual Cable)`).
 2. **Suppression du bruit (Krisp)** : désactivée — sinon la musique est supprimée.
    SpotiMic a son propre anti-bruits, appliqué à ta voix seulement.
@@ -31,20 +31,21 @@ Paramètres → Voix et vidéo :
    sinon la musique se coupe entre deux phrases. (En Push-to-talk, la musique ne passe que quand tu appuies.)
 
 ## Utilisation
-- **Ctrl+Alt+M** (partout, même en jeu), le gros bouton, ou **clic gauche sur l'icône** près de l'horloge.
+- **Ctrl+Alt+M** (partout, même en jeu), le gros bouton rond (ou n'importe où sur la carte du haut), ou **clic gauche sur l'icône** près de l'horloge.
+- La carte du haut montre en direct ce que Discord reçoit : musique en haut (verte si envoyée), voix en bas (bleue si elle passe), gris sinon.
 - Toggle OFF : seule ta voix passe. Toggle ON : voix + Spotify.
 - Fermer la fenêtre la réduit dans la barre des tâches ; « Quitter » via clic droit sur l'icône.
 - Tu continues d'entendre Spotify normalement dans ton casque ; les voix Discord et le son des jeux ne sont **pas** envoyés.
-- **Lancer avec Windows** (interrupteur dans la carte musique, ou clic droit sur l'icône) : SpotiMic démarre en fond,
+- **Lancer avec Windows** (interrupteur dans l'onglet Discord, ou clic droit sur l'icône) : SpotiMic démarre en fond,
   sans fenêtre, juste l'icône près de l'horloge. Relancer l'app (menu Démarrer, recherche) réaffiche sa fenêtre.
 
 ## Micros
 - **Micro par défaut** : choisi parmi tous les micros déjà utilisés par l'app (même débranchés), ou « Micro de Windows ».
   Dès qu'il est branché (casque rallumé, dongle remis, PC redémarré), SpotiMic y revient tout seul en moins de 2 s
   et affiche une notification. Clic droit sur la liste → « Oublier » un ancien micro.
-- **Utilisé maintenant** : les micros branchés, avec un vumètre (vert quand ta voix passe vraiment).
+- **Utilisé maintenant** : les micros branchés, avec un vumètre (bleu quand ta voix passe vraiment).
   Si le micro utilisé disparaît, l'app bascule sur le micro par défaut, sinon sur celui de Windows.
-- Le câble virtuel est choisi automatiquement ; le nom à mettre dans Discord est affiché en vert.
+- Le câble virtuel est choisi automatiquement ; le nom à mettre dans Discord est affiché dans l'onglet Discord.
 
 ## Ta voix
 - **Gain automatique** : remonte et stabilise ta voix (cible -18 dBFS).
