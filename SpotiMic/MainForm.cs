@@ -2,6 +2,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
+using SpotiMic.MacroDeck;
+using LinkState = SpotiMic.MacroDeck.LinkState;
 using SpotiMic.UI;
 
 namespace SpotiMic;
@@ -45,8 +47,9 @@ public sealed class MainForm : Form
     private string? _hotkeyError; // raccourci refusé par Windows (pris par une autre app)
     private string _engineStatus = "";
 
-    private bool _musicOn;
+    private volatile bool _musicOn; // lu aussi par le lien Macro Deck (autre thread)
     private bool _quitting;
+    private readonly MacroDeckLink _deck;
     private bool _loading = true;
     private const int HotkeyId = 0xB00B;
     // Mise en page en pixels logiques (96 dpi), mise à l'échelle ensuite
@@ -62,6 +65,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        _deck = new MacroDeckLink(ReadLinkState, SetMusicFromDeck, SetMicVolumeFromDeck);
         SuspendLayout();
         Text = "SpotiMic";
         FormBorderStyle = FormBorderStyle.FixedSingle; // cadre retiré dans WndProc (garde ombre, coins arrondis, animations)
@@ -126,7 +130,10 @@ public sealed class MainForm : Form
             // Si l'app a été réinstallée ailleurs, l'inscription au démarrage suit le nouvel exe
             try { StartupManager.Repair(StartupName, Application.ExecutablePath); } catch { }
             ListenForShowSignal();
+            _deck.ConnectionChanged += _ => BeginInvokeSafe(UpdateDeckSub);
+            if (_settings.MacroDeckEnabled) StartDeck();
         }
+        UpdateDeckSub();
     }
 
     // ---------- Construction de l'interface ----------
@@ -454,7 +461,7 @@ public sealed class MainForm : Form
     {
         var page = NewPage();
         var app = new Card();
-        app.SetBounds(0, 0, CW, 196);
+        app.SetBounds(0, 0, CW, 262);
 
         // Raccourci global : clic sur le champ puis la combinaison voulue
         _hotkeyBox.Value = _settings.Hotkey;
@@ -480,10 +487,96 @@ public sealed class MainForm : Form
         _resetBtn.LostFocus += (_, _) => { if (_resetBtn.Danger) ResetIdle(); };
         _resetTimer.Tick += (_, _) => ResetIdle();
         _tips.SetToolTip(_resetBtn, "Volumes, options de ta voix, raccourci et micro par défaut.\n" +
-                                    "L'historique des micros et « Lancer avec Windows » sont conservés.");
+                                    "L'historique des micros, « Lancer avec Windows » et Macro Deck sont conservés.");
+        app.Controls.Add(Sep(198));
+
+        // Macro Deck : état en direct et actions sur un deck (téléphone, tablette…)
+        _deckSwitch.Checked = _settings.MacroDeckEnabled;
+        _deckSwitch.CheckedChanged += (_, _) => SetDeckEnabled(_deckSwitch.Checked);
+        SettingRow(app, 212, Glyphs.Phone, Theme.Voice, "Macro Deck", _deckSub, "", _deckSwitch);
+        _tips.SetToolTip(_deckSwitch, "Montre sur ton deck si la musique est envoyée et si ta voix passe,\n" +
+                                      "et ajoute les actions « Basculer / Activer / Couper la musique ».\n" +
+                                      "La 1ʳᵉ fois, Macro Deck demande d'approuver SpotiMic.");
         page.Controls.Add(app);
         UpdateHotkeySub();
         ResetIdle();
+    }
+
+    // ---------- Macro Deck ----------
+
+    private readonly ToggleSwitch _deckSwitch = new();
+    private readonly Label _deckSub = new();
+    private string? _deckError;
+
+    private void SetDeckEnabled(bool on)
+    {
+        _settings.MacroDeckEnabled = on;
+        _settings.Save();
+        if (Program.Preview) { UpdateDeckSub(); return; }
+        if (on) StartDeck();
+        else _deck.Stop();
+        UpdateDeckSub();
+    }
+
+    private void StartDeck()
+    {
+        try { _deck.Start(); _deckError = null; }
+        catch (Exception ex) { _deckError = ex.Message; }
+    }
+
+    private void UpdateDeckSub()
+    {
+        if (_deckSub.IsDisposed) return;
+        (_deckSub.Text, _deckSub.ForeColor) =
+            !_settings.MacroDeckEnabled ? ("Désactivé", Theme.Muted)
+            : _deckError != null ? ("Erreur : " + _deckError, Theme.Warn)
+            : _deck.Connected ? ("Connecté ✓", Theme.Accent)
+            : ("En attente de Macro Deck…", Theme.Muted);
+        _tips.SetToolTip(_deckSub, _deck.Connected || !_settings.MacroDeckEnabled ? "" :
+            "Lance Macro Deck. La 1ʳᵉ fois, approuve SpotiMic dans sa fenêtre.");
+    }
+
+    /// <summary>État de SpotiMic pour Macro Deck — appelé depuis un thread du pool, pas de contrôle touché ici.</summary>
+    private LinkState ReadLinkState()
+    {
+        var v = _engine.Voice;
+        float db = v?.LevelDb ?? -90f;
+        float voice = Math.Clamp((db + 70f) / 60f, 0f, 1f);
+        // Même règle que la carte du haut : la voix passe si la porte ET l'anti-bruits sont ouverts
+        bool voiceSent = v != null
+                         && (v.GateOpen || !_settings.VoiceGate)
+                         && (!_settings.VoiceDenoise || (_engine.Denoiser?.VoiceGateOpen ?? false))
+                         && voice > 0.02f;
+        float music = Math.Clamp((_engine.MusicLevelDb + 60f) / 50f, 0f, 1f);
+        bool on = _musicOn;
+        return new LinkState(_engine.IsRunning, _engine.SpotifyAttached, on, voiceSent,
+                             on ? (int)MathF.Round(music * 100) : 0, (int)MathF.Round(voice * 100), _settings.MicVolume);
+    }
+
+    /// <summary>Musique ON/OFF demandée depuis le deck : appliquée sur le thread de l'interface.</summary>
+    private Task SetMusicFromDeck(bool on)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!IsHandleCreated || IsDisposed) { done.SetResult(); return done.Task; }
+        BeginInvoke(() =>
+        {
+            if (_musicOn != on) ApplyToggle(on);
+            done.TrySetResult();
+        });
+        return done.Task;
+    }
+
+    /// <summary>Curseur « Ta voix » bougé depuis le deck : passe par le curseur de la fenêtre (qui enregistre et applique).</summary>
+    private Task SetMicVolumeFromDeck(int volume)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!IsHandleCreated || IsDisposed) { done.SetResult(); return done.Task; }
+        BeginInvoke(() =>
+        {
+            _micVol.Value = Math.Clamp(volume, 0, _micVol.Maximum);
+            done.TrySetResult();
+        });
+        return done.Task;
     }
 
     // ---------- Réglages par défaut ----------
@@ -973,12 +1066,12 @@ public sealed class MainForm : Form
             e.Cancel = true;
             _monitorSwitch.Checked = false; // pas d'écoute oubliée une fois la fenêtre cachée
             Hide();
-            _tray.ShowBalloonTip(1500, "SpotiMic", "Toujours actif ici. Clic = toggle, clic droit = menu.", ToolTipIcon.Info);
             return;
         }
         _monitorSwitch.Checked = false; // arrête le test et remet le volume de Spotify
         _settings.Save();
         UnregisterHotKey(Handle, HotkeyId);
+        _deck.Dispose();
         _engine.Dispose();
         _tray.Visible = false;
         _tray.Dispose();

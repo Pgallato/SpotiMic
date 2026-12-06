@@ -5,3 +5,5 @@ publish/
 *.user
 settings.json
 SpotiMicTests/den_*.wav
+.env
+*.env

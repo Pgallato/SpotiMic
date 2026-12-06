@@ -12,7 +12,20 @@
     <AssemblyTitle>SpotiMic</AssemblyTitle>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <!-- Lien Macro Deck : le SDK des plugins repose sur ASP.NET Core (écoute locale uniquement) -->
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Lus par le SDK Macro Deck au démarrage, depuis le dossier de l'exe -->
+    <Content Include="MacroDeck\manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="MacroDeck\icon.svg" Link="icon.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MacroDeck.Localization" Version="3.1.0" />
+    <PackageReference Include="MacroDeck.Plugin.Hosting" Version="3.1.0" />
+    <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
+    <PackageReference Include="MacroDeck.Ui" Version="3.1.0" />
     <PackageReference Include="NAudio" Version="3.3.0" />
     <!-- Fournit seulement la DLL native rnnoise.dll (Xiph RNNoise) ; l'appel est fait dans NoiseSuppressor.cs -->
     <PackageReference Include="YellowDogMan.RRNoise.NET" Version="0.1.9" />

@@ -119,4 +119,5 @@ public static class Glyphs
     public const string Keyboard = "\uE765";
     public const string Reset = "\uE72C";
     public const string Headphone = "\uE7F6";
+    public const string Phone = "\uE8EA";
 }

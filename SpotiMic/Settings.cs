@@ -26,6 +26,8 @@ public sealed class Settings
     public bool MuteSpotifyWhileTesting { get; set; }
     /// <summary>Volume Spotify (mélangeur Windows) d'avant le test, tant qu'il est baissé ; sert à le remettre après un arrêt brutal.</summary>
     public float? SpotifyVolumeBeforeTest { get; set; }
+    /// <summary>Se relier à Macro Deck (état en direct et actions sur un deck, ex. un téléphone).</summary>
+    public bool MacroDeckEnabled { get; set; } = true;
 
     private static string PathFile => Path.Combine(AppContext.BaseDirectory, "settings.json");
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };

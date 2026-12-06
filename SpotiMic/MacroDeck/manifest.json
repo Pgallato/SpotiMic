@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.macro-deck.app/plugin-manifest-v1.schema.json",
+  "manifestVersion": 1,
+  "id": "com.pgallato.spotimic",
+  "name": "SpotiMic",
+  "version": "1.0.0",
+  "description": "État de SpotiMic en direct (musique envoyée, voix qui passe, niveaux) et actions pour activer ou couper la musique dans le micro Discord.",
+  "icon": "icon.svg",
+  "entrypoints": {
+    "win-x64": { "executable": "SpotiMic.dll", "runtime": { "kind": "FrameworkDependent", "dotnetVersion": "11.0" } }
+  }
+}
