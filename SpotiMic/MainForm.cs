@@ -56,8 +56,8 @@ public sealed class MainForm : Form
     private const int W = 440, H = 798, M = 16, CW = W - 2 * M, TitleH = 52;
     private const int PagesY = 482;
 
-    /// <summary>Ligne d'une liste de micros : pastille d'état + nom + détail (« utilisé », « vu il y a 2 h »…).</summary>
-    private sealed record MicRow(string Id, string Title, string? Detail, Color? Dot,
+    /// <summary>Ligne d'une liste déroulante (micros, applications) : pastille d'état + nom + détail (« utilisé », « vu il y a 2 h »…).</summary>
+    private sealed record ComboRow(string Id, string Title, string? Detail, Color? Dot,
                                  bool Glow = false, bool Dim = false, Color? DetailColor = null) : IComboRow
     {
         public override string ToString() => Title;
@@ -119,6 +119,7 @@ public sealed class MainForm : Form
         _engine.StatusChanged += s => BeginInvokeSafe(() => { _engineStatus = s; SetStatus(s); });
 
         MigrateMicSettings();
+        ApplySource();
         UpdateUi();
         _loading = false;
         CheckDevices(); // choisit le micro (par défaut s'il est branché), remplit les listes, démarre l'audio
@@ -331,22 +332,22 @@ public sealed class MainForm : Form
                                          "Pendant le test, Discord ne t'entend plus (il reçoit du silence).\n" +
                                          "Mets un casque : avec des haut-parleurs, ça larsenne.");
 
-        // Sous-option (mémorisée) : baisser le vrai Spotify pendant le test, pour n'entendre que la version Discord
-        var duckLabel = new Label().Set("Baisser le vrai Spotify pendant le test", Theme.Ui(8.5f), Theme.Text, 62, 268);
+        // Sous-option (mémorisée) : baisser l'application source pendant le test, pour n'entendre que la version Discord
+        _duckLabel.Set("", Theme.Ui(8.5f), Theme.Text, 62, 268);
         _duckSwitch.Checked = _settings.MuteSpotifyWhileTesting;
         _duckSwitch.Location = new Point(CW - 16 - _duckSwitch.Width, 266);
         _duckSwitch.CheckedChanged += (_, _) =>
         {
             _settings.MuteSpotifyWhileTesting = _duckSwitch.Checked;
             _settings.Save();
-            ApplySpotifyDuck();
+            ApplySourceDuck();
         };
-        string duckTip = "Pendant le test, Spotify est baissé de 60 dB dans le mélangeur de volume Windows :\n" +
+        string duckTip = "Pendant le test, l'application source est baissée de 60 dB dans le mélangeur de volume Windows :\n" +
                          "tu n'entends plus que la musique telle que Discord la reçoit (SpotiMic la remonte d'autant).\n" +
                          "Son volume est remis dès que le test s'arrête.";
         _tips.SetToolTip(_duckSwitch, duckTip);
-        _tips.SetToolTip(duckLabel, duckTip);
-        card.Controls.AddRange([duckLabel, _duckSwitch]);
+        _tips.SetToolTip(_duckLabel, duckTip);
+        card.Controls.AddRange([_duckLabel, _duckSwitch]);
         card.Height = 298;
         page.Controls.Add(card);
         UpdateMonitorSub();
@@ -371,43 +372,106 @@ public sealed class MainForm : Form
             return;
         }
         UpdateMonitorSub();
-        ApplySpotifyDuck();
+        ApplySourceDuck();
     }
 
-    // ---------- Baisser le vrai Spotify pendant le test ----------
+    // ---------- Baisser l'application source pendant le test ----------
 
     private readonly ToggleSwitch _duckSwitch = new();
-    private readonly SpotifyDucker _ducker = new();
+    private readonly Label _duckLabel = new();
+    private readonly SourceDucker _ducker = new();
 
     /// <summary>
-    /// Baisse/remet Spotify selon l'état du test. Rappelé toutes les 2 s : rattrape un Spotify relancé pendant le test,
-    /// et remet le volume s'il était resté baissé (arrêt brutal de SpotiMic, Spotify fermé au moment de la remise…).
+    /// Baisse/remet l'application source selon l'état du test. Rappelé toutes les 2 s : rattrape une application relancée
+    /// pendant le test, et remet le volume s'il était resté baissé (arrêt brutal de SpotiMic, application fermée au moment
+    /// de la remise…).
     /// </summary>
-    private void ApplySpotifyDuck()
+    private void ApplySourceDuck()
     {
         if (Program.Preview) return;
+        string app = _settings.SourceApp;
+        var saved = _settings.VolumesBeforeTest;
         bool want = _monitorSwitch.Checked && _duckSwitch.Checked && _engine.MonitorDevice != null;
         if (want)
         {
-            if (_ducker.Duck(_settings.SpotifyVolumeBeforeTest) && _ducker.OriginalVolume is float orig)
+            if (_ducker.Duck(app, saved.TryGetValue(app, out float known) ? known : null) && _ducker.OriginalVolume is float orig)
             {
-                _settings.SpotifyVolumeBeforeTest = orig; // noté sur disque : remis même après un plantage
+                saved[app] = orig; // noté sur disque : remis même après un plantage
                 _settings.Save();
             }
-            // Compensation seulement si Spotify a bien été baissé (sinon la musique serait ×1000)
-            _engine.SetSpotifyCompensation(_ducker.DuckedCount > 0 ? 1f / SpotifyDucker.Factor : 1f);
-            return;
+            // Compensation seulement si l'application a bien été baissée (sinon la musique serait ×1000)
+            _engine.SetSourceCompensation(_ducker.DuckedCount > 0 ? 1f / SourceDucker.Factor : 1f);
         }
-        if (_ducker.Active)
+        else StopSourceDuck();
+
+        foreach (var (name, volume) in saved.ToList())
         {
-            _engine.SetSpotifyCompensation(1f); // d'abord : jamais de ×1000 sur un Spotify remis à fond
-            _ducker.Restore();
-        }
-        if (_settings.SpotifyVolumeBeforeTest is float v && SpotifyDucker.RestoreLowSessions(v))
-        {
-            _settings.SpotifyVolumeBeforeTest = null;
+            if (want && name == app || !SourceDucker.RestoreLowSessions(name, volume)) continue;
+            saved.Remove(name);
             _settings.Save();
         }
+    }
+
+    private void StopSourceDuck()
+    {
+        if (!_ducker.Active) return;
+        _engine.SetSourceCompensation(1f); // d'abord : jamais de ×1000 sur une application remise à fond
+        _ducker.Restore();
+    }
+
+    // ---------- Application source de la musique (réglage avancé) ----------
+
+    private readonly DarkCombo _sourceCombo = new();
+
+    /// <summary>Applis proposées : Spotify, celle choisie, et celles qui ont ouvert une sortie audio.</summary>
+    private void FillSources()
+    {
+        ProcessTree tree;
+        List<AudioApp> apps;
+        try { tree = ProcessTree.Snapshot(); apps = SourceApps.List(tree); }
+        catch { return; } // on garde la liste précédente
+        foreach (var (id, name) in new[] { (_settings.SourceApp, _settings.SourceName), ("Spotify", "Spotify") })
+        {
+            var known = apps.Find(a => a.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (known != null) apps.Remove(known);
+            apps.Insert(0, new AudioApp(id, name, known?.Playing ?? false));
+        }
+
+        bool was = _loading;
+        _loading = true; // pas d'événement « choix changé » pendant le remplissage
+        try
+        {
+            Color off = Theme.Blend(Theme.Muted, Theme.Card, 0.55f);
+            SetItems(_sourceCombo, apps.DistinctBy(a => a.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(a => new ComboRow(a.Id, a.Label, null, a.Playing ? Theme.Accent : off,
+                                          Dim: !a.Playing && tree.Roots(a.Id).Count == 0)).ToList(), _settings.SourceApp);
+        }
+        finally { _loading = was; }
+    }
+
+    private void SourceChanged()
+    {
+        if (_loading || _sourceCombo.SelectedItem is not ComboRow r || r.Id == _settings.SourceApp) return;
+        SetSource(r.Id, r.Title);
+    }
+
+    private void SetSource(string app, string name)
+    {
+        StopSourceDuck(); // l'ancienne application retrouve son volume
+        (_settings.SourceApp, _settings.SourceName) = (app, name);
+        _settings.Save();
+        ApplySource();
+        ApplySourceDuck();
+    }
+
+    /// <summary>Applique la source au moteur et aux textes qui la nomment.</summary>
+    private void ApplySource()
+    {
+        string name = _settings.SourceName;
+        _engine.SetSource(_settings.SourceApp, name);
+        _hero.Source = name;
+        _duckLabel.Text = $"Baisser {(name.Length > 24 ? name[..23] + "…" : name)} pendant le test";
+        FillSources();
     }
 
     private void UpdateMonitorSub()
@@ -461,39 +525,50 @@ public sealed class MainForm : Form
     {
         var page = NewPage();
         var app = new Card();
-        app.SetBounds(0, 0, CW, 262);
+        app.SetBounds(0, 0, CW, 296);
 
         // Raccourci global : clic sur le champ puis la combinaison voulue
         _hotkeyBox.Value = _settings.Hotkey;
-        SettingRow(app, 16, Glyphs.Keyboard, Theme.Accent, "Raccourci", _hotkeySub, "", _hotkeyBox);
-        _hotkeyBox.Top = 16 + 4; // centré sur la tuile d'icône
+        SettingRow(app, 12, Glyphs.Keyboard, Theme.Accent, "Raccourci", _hotkeySub, "", _hotkeyBox);
+        _hotkeyBox.Top = 12 + 4; // centré sur la tuile d'icône
         _hotkeyBox.RecordingChanged += (_, _) => HotkeyRecordingChanged();
         _hotkeyBox.HotkeyChosen += (_, hk) => ChangeHotkey(hk);
         _tips.SetToolTip(_hotkeyBox, "Clique puis appuie sur la combinaison voulue.\nÉchap : annuler · Suppr : aucun raccourci");
-        app.Controls.Add(Sep(66));
+        app.Controls.Add(Sep(62));
 
         // Lancer avec Windows (en fond, sans fenêtre) — l'état vient du registre, pas de settings.json
         _startupSwitch.Checked = !Program.Preview && StartupManager.IsEnabled(StartupName, Application.ExecutablePath);
         _startupSwitch.CheckedChanged += (_, _) => SetStartup(_startupSwitch.Checked);
-        SettingRow(app, 80, Glyphs.Power, Theme.Accent, "Lancer avec Windows", new Label(),
+        SettingRow(app, 70, Glyphs.Power, Theme.Accent, "Lancer avec Windows", new Label(),
                    "En fond, juste l'icône près de l'horloge", _startupSwitch);
-        app.Controls.Add(Sep(132));
+        app.Controls.Add(Sep(120));
+
+        // Avancé : capter une autre application que Spotify
+        _sourceCombo.Size = new Size(204, 36);
+        SettingRow(app, 128, Glyphs.Music, Theme.Accent, "Source du son", new Label(), "Avancé · app captée", _sourceCombo);
+        _sourceCombo.Top = 128 + 2;
+        _sourceCombo.DropDown += (_, _) => FillSources();
+        _sourceCombo.SelectedIndexChanged += (_, _) => SourceChanged();
+        _tips.SetToolTip(_sourceCombo, "Application dont le son est envoyé à Discord (Spotify par défaut).\n" +
+                                       "Elle n'est pas dans la liste ? Lance un son dedans, puis rouvre la liste.\n" +
+                                       "Un navigateur est capté en entier : tous ses onglets sont envoyés.");
+        app.Controls.Add(Sep(178));
 
         // Tout remettre par défaut : 1er clic = demande de confirmation, 2ᵉ clic = c'est fait
         _resetBtn.Text = "Réinitialiser";
-        SettingRow(app, 146, Glyphs.Reset, Theme.Warn, "Réglages par défaut", _resetSub, "", _resetBtn);
-        _resetBtn.Top = 146 + 4;
+        SettingRow(app, 186, Glyphs.Reset, Theme.Warn, "Réglages par défaut", _resetSub, "", _resetBtn);
+        _resetBtn.Top = 186 + 4;
         _resetBtn.Click += (_, _) => ResetClicked();
         _resetBtn.LostFocus += (_, _) => { if (_resetBtn.Danger) ResetIdle(); };
         _resetTimer.Tick += (_, _) => ResetIdle();
-        _tips.SetToolTip(_resetBtn, "Volumes, options de ta voix, raccourci et micro par défaut.\n" +
+        _tips.SetToolTip(_resetBtn, "Volumes, options de ta voix, raccourci, source du son et micro par défaut.\n" +
                                     "L'historique des micros, « Lancer avec Windows » et Macro Deck sont conservés.");
-        app.Controls.Add(Sep(198));
+        app.Controls.Add(Sep(236));
 
         // Macro Deck : état en direct et actions sur un deck (téléphone, tablette…)
         _deckSwitch.Checked = _settings.MacroDeckEnabled;
         _deckSwitch.CheckedChanged += (_, _) => SetDeckEnabled(_deckSwitch.Checked);
-        SettingRow(app, 212, Glyphs.Phone, Theme.Voice, "Macro Deck", _deckSub, "", _deckSwitch);
+        SettingRow(app, 244, Glyphs.Phone, Theme.Voice, "Macro Deck", _deckSub, "", _deckSwitch);
         _tips.SetToolTip(_deckSwitch, "Montre sur ton deck si la musique est envoyée et si ta voix passe,\n" +
                                       "et ajoute les actions « Basculer / Activer / Couper la musique ».\n" +
                                       "La 1ʳᵉ fois, Macro Deck demande d'approuver SpotiMic.");
@@ -549,7 +624,7 @@ public sealed class MainForm : Form
                          && voice > 0.02f;
         float music = Math.Clamp((_engine.MusicLevelDb + 60f) / 50f, 0f, 1f);
         bool on = _musicOn;
-        return new LinkState(_engine.IsRunning, _engine.SpotifyAttached, on, voiceSent,
+        return new LinkState(_engine.IsRunning, _engine.SourceAttached, on, voiceSent,
                              on ? (int)MathF.Round(music * 100) : 0, (int)MathF.Round(voice * 100), _settings.MicVolume);
     }
 
@@ -607,7 +682,7 @@ public sealed class MainForm : Form
         _resetTimer.Stop();
         _resetBtn.Danger = false;
         _resetBtn.Text = "Réinitialiser";
-        (_resetSub.Text, _resetSub.ForeColor) = ("Volumes, voix, raccourci, micro", Theme.Muted);
+        (_resetSub.Text, _resetSub.ForeColor) = ("Volumes, voix, raccourci, source, micro", Theme.Muted);
     }
 
     /// <summary>
@@ -626,6 +701,7 @@ public sealed class MainForm : Form
         _denSlider.Value = d.DenoiseStrictness;
         VoiceChanged();
         _duckSwitch.Checked = d.MuteSpotifyWhileTesting;
+        if (_settings.SourceApp != d.SourceApp) SetSource(d.SourceApp, d.SourceName);
 
         if (_settings.Hotkey != d.Hotkey) ChangeHotkey(d.Hotkey); // signale lui-même s'il est déjà pris
 
@@ -796,8 +872,8 @@ public sealed class MainForm : Form
         bool error = s.StartsWith("Erreur", StringComparison.OrdinalIgnoreCase) || s.Contains("déjà utilisé");
         (_status.Text, _status.DotColor) =
             error ? (full, Theme.Error) :
-            s.Contains("non détecté") ? ("En attente de Spotify", Theme.Warn) :
-            s.Contains("détecté") ? ("Spotify connecté", Theme.Accent) :
+            s.Contains("non détecté") ? ("En attente de " + _settings.SourceName, Theme.Warn) :
+            s.Contains("détecté") ? (_settings.SourceName + " connecté", Theme.Accent) :
             s.StartsWith("Actif (") ? ("Actif · sans anti-bruits", Theme.Warn) :
             s.StartsWith("Actif") ? ("Audio actif", Theme.Voice) :
             (full, Theme.Muted);
@@ -881,7 +957,7 @@ public sealed class MainForm : Form
         if (devicesChanged || _firstCheck) UpdateDiscordHint();
         _firstCheck = false;
 
-        ApplySpotifyDuck();
+        ApplySourceDuck();
 
         if (notify != null && !Program.Preview)
             _tray.ShowBalloonTip(3000, "Micro reconnecté", $"{notify} est de retour : SpotiMic l'utilise à nouveau.", ToolTipIcon.Info);
@@ -900,7 +976,7 @@ public sealed class MainForm : Form
 
             // « Micro par défaut » : celui de Windows + tous les micros déjà utilisés (branchés d'abord)
             string? winId = AudioEngine.ResolveMic(null);
-            var rows = new List<MicRow>
+            var rows = new List<ComboRow>
             {
                 new("", WindowsMicTitle, winId != null && connected.TryGetValue(winId, out var wn) ? "→ " + Short(wn) : "aucun",
                     Theme.Muted),
@@ -909,15 +985,15 @@ public sealed class MainForm : Form
                          .OrderByDescending(k => connected.ContainsKey(k.Id)).ThenByDescending(k => k.LastSeen))
             {
                 rows.Add(connected.ContainsKey(k.Id)
-                    ? new MicRow(k.Id, k.Name, k.Id == used ? "utilisé" : "branché", Theme.Accent,
+                    ? new ComboRow(k.Id, k.Name, k.Id == used ? "utilisé" : "branché", Theme.Accent,
                                  Glow: k.Id == used, DetailColor: k.Id == used ? Theme.Accent : null)
-                    : new MicRow(k.Id, k.Name, k.LastSeen == default ? "débranché" : "vu " + Ago(k.LastSeen), off, Dim: true));
+                    : new ComboRow(k.Id, k.Name, k.LastSeen == default ? "débranché" : "vu " + Ago(k.LastSeen), off, Dim: true));
             }
             SetItems(_defaultCombo, rows, def);
 
             // « Utilisé maintenant » : les micros branchés
             string? target = DefaultTarget(connected);
-            var now = connected.OrderBy(c => c.Value).Select(c => new MicRow(c.Key, c.Value,
+            var now = connected.OrderBy(c => c.Value).Select(c => new ComboRow(c.Key, c.Value,
                     def != "" && c.Key == target ? "par défaut" : null,
                     c.Key == used ? Theme.Accent : off, Glow: c.Key == used)).ToList();
             SetItems(_micCombo, now, used);
@@ -929,7 +1005,7 @@ public sealed class MainForm : Form
         finally { _loading = was; }
     }
 
-    private static void SetItems(ComboBox cb, List<MicRow> items, string? selectId)
+    private static void SetItems(ComboBox cb, List<ComboRow> items, string? selectId)
     {
         cb.BeginUpdate();
         cb.Items.Clear();
@@ -957,7 +1033,7 @@ public sealed class MainForm : Form
 
     private void DefaultMicChanged()
     {
-        if (_loading || _defaultCombo.SelectedItem is not MicRow r || r.Id == (_settings.DefaultMicId ?? "")) return;
+        if (_loading || _defaultCombo.SelectedItem is not ComboRow r || r.Id == (_settings.DefaultMicId ?? "")) return;
         _settings.DefaultMicId = r.Id;
         _settings.Save();
         _lastDefaultTarget = null; // s'il est branché, on y passe tout de suite
@@ -966,7 +1042,7 @@ public sealed class MainForm : Form
 
     private void CurrentMicChanged()
     {
-        if (_loading || _micCombo.SelectedItem is not MicRow r || r.Id == _settings.MicDeviceId) return;
+        if (_loading || _micCombo.SelectedItem is not ComboRow r || r.Id == _settings.MicDeviceId) return;
         _settings.MicDeviceId = r.Id;
         _settings.Save();
         BeginInvokeSafe(() => CheckDevices(forceRefresh: true));
@@ -1067,7 +1143,7 @@ public sealed class MainForm : Form
             Hide();
             return;
         }
-        _monitorSwitch.Checked = false; // arrête le test et remet le volume de Spotify
+        _monitorSwitch.Checked = false; // arrête le test et remet le volume de l'application source
         _settings.Save();
         UnregisterHotKey(Handle, HotkeyId);
         _deck.Dispose();

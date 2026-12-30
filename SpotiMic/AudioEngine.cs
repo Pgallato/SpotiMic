@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
@@ -7,22 +6,22 @@ using NAudio.Wave.SampleProviders;
 namespace SpotiMic;
 
 /// <summary>
-/// Mixe le micro + l'audio du seul processus Spotify et envoie le tout vers "CABLE Input".
+/// Mixe le micro + l'audio d'une seule application (Spotify par défaut) et envoie le tout vers "CABLE Input".
 /// </summary>
 public sealed class AudioEngine : IDisposable
 {
     private readonly object _lock = new();
     private WasapiPlayer? _output;
     private WasapiRecorder? _micRecorder;
-    private WasapiRecorder? _spotifyRecorder;
+    private WasapiRecorder? _sourceRecorder;
     private BufferedWaveProvider? _micBuffer;
-    private BufferedWaveProvider? _spotifyBuffer;
+    private BufferedWaveProvider? _sourceBuffer;
     private GainSampleProvider? _micGain;
     private GainSampleProvider? _musicGain;
     private LevelMeter? _musicMeter;
     private MixingSampleProvider? _mixer;
     private WaveFormat? _format;
-    private int _spotifyPid;
+    private uint _sourcePid;
     private System.Threading.Timer? _watchdog;
     private bool _busyAttaching;
 
@@ -61,12 +60,24 @@ public sealed class AudioEngine : IDisposable
         v.GateThresholdDb = _gateDb;
     }
 
-    /// <summary>Niveau de la musique de Spotify (avant le volume et le toggle) — lu par l'UI pour le visualiseur.</summary>
+    /// <summary>Niveau de la musique captée (avant le volume et le toggle) — lu par l'UI pour le visualiseur.</summary>
     public float MusicLevelDb => _musicMeter?.LevelDb ?? -90f;
 
     public event Action<string>? StatusChanged;
     public bool IsRunning => _output != null;
-    public bool SpotifyAttached => _spotifyRecorder != null;
+    public bool SourceAttached => _sourceRecorder != null;
+
+    private volatile string _sourceApp = "Spotify", _sourceName = "Spotify";
+
+    /// <summary>Change l'application captée (<paramref name="app"/> = nom du processus sans « .exe », <paramref name="name"/> = nom affiché).</summary>
+    public void SetSource(string app, string name)
+    {
+        _sourceName = name;
+        if (app == _sourceApp) return;
+        _sourceApp = app; // avant de détacher : une capture en cours d'ouverture sur l'ancienne application est abandonnée
+        DetachSource();
+        try { _watchdog?.Change(0, 2000); } catch (ObjectDisposedException) { }
+    }
 
     // Santé des flux : Windows invalide la capture quand le casque décroche, même s'il revient avec le même identifiant.
     private const int MinStallMs = 5000, MaxStallMs = 60000;
@@ -170,10 +181,10 @@ public sealed class AudioEngine : IDisposable
             _micGotData = true;
         };
 
-        // Musique (alimentée quand Spotify est attaché)
-        _spotifyBuffer = NewBuffer();
-        _spotifyComp = new CompensationSampleProvider(_spotifyBuffer.ToSampleProvider()) { Gain = _spotifyCompGain };
-        _musicMeter = new LevelMeter(_spotifyComp);
+        // Musique (alimentée quand l'application source est attachée)
+        _sourceBuffer = NewBuffer();
+        _sourceComp = new CompensationSampleProvider(_sourceBuffer.ToSampleProvider()) { Gain = _sourceCompGain };
+        _musicMeter = new LevelMeter(_sourceComp);
         _musicGain = new GainSampleProvider(_musicMeter, _musicEnabled ? _musicVolume : 0f);
         _mixer.AddMixerInput(_musicGain);
 
@@ -187,7 +198,7 @@ public sealed class AudioEngine : IDisposable
         if (_monitor) TryStartMonitor();
 
         Status(Denoiser.Available ? $"Actif → {outDev.FriendlyName}" : "Actif (anti-bruits indisponible)");
-        _watchdog = new System.Threading.Timer(_ => _ = WatchSpotifyAsync(), null, 0, 2000);
+        _watchdog = new System.Threading.Timer(_ => _ = WatchSourceAsync(), null, 0, 2000);
     }
 
     private BufferedWaveProvider NewBuffer() => new(_format!, TimeSpan.FromSeconds(1))
@@ -206,51 +217,52 @@ public sealed class AudioEngine : IDisposable
         };
     }
 
-    private async Task WatchSpotifyAsync()
+    private async Task WatchSourceAsync()
     {
         if (_busyAttaching || _output == null) return;
         _busyAttaching = true;
         try
         {
-            if (_spotifyRecorder != null && IsAlive(_spotifyPid)) return;
+            string app = _sourceApp;
+            uint pid = SourceApps.FindRoot(app, _sourcePid);
+            if (_sourceRecorder != null && pid != 0 && pid == _sourcePid) return;
 
-            DetachSpotify();
-            int pid = FindSpotifyRootPid();
-            if (pid == 0) { Status("Spotify non détecté…"); return; }
+            DetachSource();
+            if (pid == 0) { Status($"{_sourceName} non détecté…"); return; }
 
             var rec = await new WasapiRecorderBuilder()
-                .WithProcessLoopback((uint)pid, ProcessLoopbackMode.IncludeTargetProcessTree)
+                .WithProcessLoopback(pid, ProcessLoopbackMode.IncludeTargetProcessTree)
                 .WithFormat(_format!)
                 .WithBufferLength(20)
                 .BuildAsync();
 
             lock (_lock)
             {
-                if (_output == null) { rec.Dispose(); return; }
-                HookRecorder(rec, _spotifyBuffer!);
+                if (_output == null || app != _sourceApp) { rec.Dispose(); return; }
+                HookRecorder(rec, _sourceBuffer!);
                 rec.StartRecording();
-                _spotifyRecorder = rec;
-                _spotifyPid = pid;
+                _sourceRecorder = rec;
+                _sourcePid = pid;
             }
-            Status("Spotify détecté ✔");
+            Status($"{_sourceName} détecté ✔");
         }
         catch (Exception ex)
         {
-            Status("Erreur capture Spotify : " + ex.Message);
+            Status($"Erreur capture {_sourceName} : {ex.Message}");
         }
         finally { _busyAttaching = false; }
     }
 
-    private void DetachSpotify()
+    private void DetachSource()
     {
         lock (_lock)
         {
-            if (_spotifyRecorder == null) return;
-            try { _spotifyRecorder.StopRecording(); } catch { }
-            try { _spotifyRecorder.Dispose(); } catch { }
-            _spotifyRecorder = null;
-            _spotifyPid = 0;
-            _spotifyBuffer?.ClearBuffer();
+            if (_sourceRecorder == null) return;
+            try { _sourceRecorder.StopRecording(); } catch { }
+            try { _sourceRecorder.Dispose(); } catch { }
+            _sourceRecorder = null;
+            _sourcePid = 0;
+            _sourceBuffer?.ClearBuffer();
         }
     }
 
@@ -275,14 +287,14 @@ public sealed class AudioEngine : IDisposable
     // ---------- Test du micro : écoute de ce que reçoit Discord dans la sortie audio de Windows ----------
 
     private TapSampleProvider? _mixTap;
-    private CompensationSampleProvider? _spotifyComp;
-    private float _spotifyCompGain = 1f;
+    private CompensationSampleProvider? _sourceComp;
+    private float _sourceCompGain = 1f;
 
-    /// <summary>Remonte la musique captée quand le vrai Spotify est baissé dans le mélangeur (voir <see cref="SpotifyDucker"/>).</summary>
-    public void SetSpotifyCompensation(float gain)
+    /// <summary>Remonte la musique captée quand l'application source est baissée dans le mélangeur (voir <see cref="SourceDucker"/>).</summary>
+    public void SetSourceCompensation(float gain)
     {
-        _spotifyCompGain = gain;
-        if (_spotifyComp is { } c) c.Gain = gain;
+        _sourceCompGain = gain;
+        if (_sourceComp is { } c) c.Gain = gain;
     }
     private WasapiPlayer? _monitorOut;
     private bool _monitor;
@@ -352,7 +364,7 @@ public sealed class AudioEngine : IDisposable
         _watchdog?.Dispose();
         _watchdog = null;
         StopMonitor();
-        DetachSpotify();
+        DetachSource();
         lock (_lock)
         {
             // Les try/catch couvrent le cas d'un périphérique qui vient d'être débranché.
@@ -372,50 +384,6 @@ public sealed class AudioEngine : IDisposable
     public void Dispose() => Stop();
 
     private void Status(string s) => StatusChanged?.Invoke(s);
-
-    // ---------- Recherche du processus Spotify principal ----------
-
-    private static bool IsAlive(int pid)
-    {
-        try { using var p = Process.GetProcessById(pid); return !p.HasExited; }
-        catch { return false; }
-    }
-
-    private static int FindSpotifyRootPid()
-    {
-        var procs = Process.GetProcessesByName("Spotify");
-        try
-        {
-            var ids = procs.Select(p => p.Id).ToHashSet();
-            foreach (var p in procs)
-            {
-                int parent = GetParentPid(p);
-                if (!ids.Contains(parent)) return p.Id; // racine de l'arbre Spotify
-            }
-            return procs.FirstOrDefault()?.Id ?? 0;
-        }
-        finally { foreach (var p in procs) p.Dispose(); }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_BASIC_INFORMATION
-    {
-        public IntPtr Reserved1, PebBaseAddress, Reserved2_0, Reserved2_1, UniqueProcessId, InheritedFromUniqueProcessId;
-    }
-
-    [DllImport("ntdll.dll")]
-    private static extern int NtQueryInformationProcess(IntPtr h, int cls, ref PROCESS_BASIC_INFORMATION pbi, int len, out int ret);
-
-    private static int GetParentPid(Process p)
-    {
-        try
-        {
-            var pbi = new PROCESS_BASIC_INFORMATION();
-            return NtQueryInformationProcess(p.Handle, 0, ref pbi, Marshal.SizeOf(pbi), out _) == 0
-                ? pbi.InheritedFromUniqueProcessId.ToInt32() : 0;
-        }
-        catch { return 0; }
-    }
 }
 
 /// <summary>
@@ -461,18 +429,20 @@ public sealed class LevelMeter(ISampleProvider source) : ISampleProvider
 }
 
 /// <summary>
-/// Baisse le vrai Spotify dans tes oreilles pendant le test du micro (volume de ses sessions dans le mélangeur Windows).
+/// Baisse l'application source dans tes oreilles pendant le test du micro (volume de ses sessions dans le mélangeur Windows).
 /// Le couper ne marche pas : la capture par processus reçoit le son APRÈS ce volume, donc Discord ne l'aurait plus.
 /// On le baisse donc de 60 dB (×0,001) et le moteur remonte d'autant ce qu'il capte : Discord ne voit aucune différence.
 /// </summary>
-public sealed class SpotifyDucker
+public sealed class SourceDucker
 {
     /// <summary>Volume relatif pendant le test (−60 dB : quasi inaudible).</summary>
     public const float Factor = 0.001f;
-    /// <summary>Au-dessous : session déjà baissée (par nous, ou volume gardé par Windows après un redémarrage de Spotify).</summary>
+    /// <summary>Au-dessous : session déjà baissée (par nous, ou volume gardé par Windows après un redémarrage de l'application).</summary>
     private const float DuckedMax = 0.0015f;
 
     private readonly Dictionary<string, float> _ducked = []; // session → volume d'origine
+
+    private string _app = "";
 
     public bool Active { get; private set; }
     public int DuckedCount => _ducked.Count;
@@ -480,14 +450,16 @@ public sealed class SpotifyDucker
     public float? OriginalVolume => _ducked.Count == 0 ? null : _ducked.Values.Max();
 
     /// <summary>
-    /// Baisse les sessions Spotify pas encore baissées (à rappeler régulièrement : Spotify en recrée).
+    /// Baisse les sessions de <paramref name="app"/> pas encore baissées (à rappeler régulièrement : l'application en recrée).
+    /// Pour changer d'application, appeler d'abord <see cref="Restore"/>.
     /// <paramref name="knownOriginal"/> : volume d'origine connu pour une session qui serait déjà basse. True si quelque chose a changé.
     /// </summary>
-    public bool Duck(float? knownOriginal)
+    public bool Duck(string app, float? knownOriginal)
     {
         Active = true;
+        _app = app;
         bool changed = false;
-        foreach (var (id, vol) in Sessions())
+        foreach (var (id, vol) in Sessions(app))
         {
             if (_ducked.ContainsKey(id) || vol.Mute) continue;
             try
@@ -508,19 +480,19 @@ public sealed class SpotifyDucker
     {
         Active = false;
         if (_ducked.Count == 0) return;
-        foreach (var (id, vol) in Sessions())
+        foreach (var (id, vol) in Sessions(_app))
             if (_ducked.TryGetValue(id, out float orig)) try { vol.Volume = orig; } catch { }
         _ducked.Clear();
     }
 
     /// <summary>
-    /// Filet de sécurité (arrêt brutal, Spotify relancé pendant le test) : remet <paramref name="volume"/> aux sessions Spotify
-    /// encore baissées. False si Spotify n'a aucune session (à retenter plus tard).
+    /// Filet de sécurité (arrêt brutal, application relancée pendant le test) : remet <paramref name="volume"/> aux sessions de <paramref name="app"/>
+    /// encore baissées. False si elle n'a aucune session (à retenter plus tard).
     /// </summary>
-    public static bool RestoreLowSessions(float volume)
+    public static bool RestoreLowSessions(string app, float volume)
     {
         bool any = false;
-        foreach (var (_, vol) in Sessions())
+        foreach (var (_, vol) in Sessions(app))
         {
             any = true;
             try { if (vol.Volume <= DuckedMax) vol.Volume = volume; } catch { }
@@ -528,34 +500,16 @@ public sealed class SpotifyDucker
         return any;
     }
 
-    private static IEnumerable<(string Id, SimpleAudioVolume Vol)> Sessions()
+    private static IEnumerable<(string Id, SimpleAudioVolume Vol)> Sessions(string app)
     {
-        var pids = Process.GetProcessesByName("Spotify").Select(p => { using (p) return (uint)p.Id; }).ToHashSet();
-        if (pids.Count == 0) yield break;
-        List<(string, SimpleAudioVolume)> found = [];
-        try
-        {
-            using var en = new MMDeviceEnumerator();
-            foreach (var dev in en.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
-            {
-                if (AudioEngine.IsCable(dev.FriendlyName)) continue;
-                var sm = dev.AudioSessionManager;
-                sm.RefreshSessions();
-                for (int i = 0; i < sm.Sessions.Count; i++)
-                {
-                    var s = sm.Sessions[i];
-                    if (pids.Contains(s.GetProcessID))
-                        found.Add((dev.ID + "|" + s.GetSessionInstanceIdentifier, s.SimpleAudioVolume));
-                }
-            }
-        }
-        catch { /* périphérique débranché pendant l'énumération */ }
-        foreach (var f in found) yield return f;
+        var tree = ProcessTree.Snapshot();
+        if (tree.Roots(app).Count == 0) return [];
+        return SourceApps.Sessions(includeCables: false).Where(s => tree.Belongs(s.Pid, app)).Select(s => (s.Id, s.Volume));
     }
 }
 
 /// <summary>
-/// Gain de compensation (×1000 quand Spotify est baissé de 60 dB). Un morceau qui dépasserait largement 0 dBFS une fois
+/// Gain de compensation (×1000 quand l'application source est baissée de 60 dB). Un morceau qui dépasserait largement 0 dBFS une fois
 /// remonté a forcément été capté avant la baisse (ou après la remise) : il passe tel quel au lieu d'exploser.
 /// </summary>
 public sealed class CompensationSampleProvider(ISampleProvider source) : ISampleProvider

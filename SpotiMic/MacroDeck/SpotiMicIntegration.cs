@@ -11,7 +11,7 @@ namespace SpotiMic.MacroDeck;
 /// <summary>Ce que SpotiMic montre à Macro Deck à un instant donné (lu depuis un thread du pool).</summary>
 public readonly record struct LinkState(
     bool Running,          // audio démarré (micro + câble trouvés)
-    bool SpotifyAttached,  // Spotify capté
+    bool SourceAttached,  // application source captée
     bool MusicOn,          // musique envoyée dans le micro Discord
     bool VoiceActive,      // ta voix passe vraiment (porte + anti-bruits ouverts)
     int MusicLevel,        // 0-100 : niveau de la musique envoyée (0 si coupée)
@@ -65,7 +65,7 @@ public sealed class SpotiMicIntegration(MacroDeckLink link) : IPluginIntegration
     public IReadOnlyList<IActionDefinition> Actions { get; } =
     [
         new MusicAction(link, "toggle-music", "Basculer la musique", "Active ou coupe la musique envoyée dans le micro Discord.", null),
-        new MusicAction(link, "music-on", "Activer la musique", "Envoie la musique de Spotify dans le micro Discord.", true),
+        new MusicAction(link, "music-on", "Activer la musique", "Envoie la musique captée dans le micro Discord.", true),
         new MusicAction(link, "music-off", "Couper la musique", "Seule ta voix passe dans le micro Discord.", false),
     ];
 
@@ -76,11 +76,11 @@ public sealed class SpotiMicIntegration(MacroDeckLink link) : IPluginIntegration
         VariableDefinition.Eager("spotimic_running", VariableType.Boolean) with
             { Id = IdRunning, DisplayName = T("SpotiMic actif"), Description = T("L'audio tourne (micro et câble virtuel trouvés).") },
         VariableDefinition.Eager("spotimic_spotify_attached", VariableType.Boolean) with
-            { Id = IdSpotify, DisplayName = T("Spotify capté"), Description = T("SpotiMic capte l'audio de Spotify.") },
+            { Id = IdSpotify, DisplayName = T("Source captée"), Description = T("SpotiMic capte l'application choisie (Spotify par défaut).") },
         VariableDefinition.Eager("spotimic_music_on", VariableType.Boolean) with
         {
             Id = IdMusicOn, DisplayName = T("Musique envoyée"),
-            Description = T("La musique de Spotify est envoyée dans le micro Discord."),
+            Description = T("La musique captée est envoyée dans le micro Discord."),
             Write = new VariableWriteCapability(),
         },
         VariableDefinition.Eager("spotimic_voice_active", VariableType.Boolean) with
@@ -117,7 +117,7 @@ public sealed class SpotiMicIntegration(MacroDeckLink link) : IPluginIntegration
         return ValueTask.FromResult(localId switch
         {
             IdRunning => VariableReading.Of(s.Running),
-            IdSpotify => VariableReading.Of(s.SpotifyAttached),
+            IdSpotify => VariableReading.Of(s.SourceAttached),
             IdMusicOn => VariableReading.Of(s.MusicOn),
             IdVoiceActive => VariableReading.Of(s.VoiceActive),
             IdMusicLevel => VariableReading.Of(s.MusicLevel, 0, 100, 1),

@@ -35,6 +35,10 @@ public class HeroCard : PaintedControl
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string Hotkey { get; set; } = "";
 
+    /// <summary>Application dont le son est envoyé (ex. « Spotify »).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Source { get; set; } = "";
+
     /// <summary>Trajet du son affiché en bas à droite (ex. « BlackShark → CABLE Output »).</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public string Route { get; set; } = "";
@@ -148,7 +152,7 @@ public class HeroCard : PaintedControl
             Theme.Alpha(Theme.Text, t));
         Theme.TextA(g, "Seule ta voix est envoyée", _sub, new RectangleF(x, 58 * s, w, 18 * s),
             Theme.Alpha(Theme.Muted, 1 - t));
-        Theme.TextA(g, "Discord entend ta voix + Spotify", _sub, new RectangleF(x, 58 * s, w, 18 * s),
+        Theme.TextA(g, "Discord entend ta voix + " + Source, _sub, new RectangleF(x, 58 * s, w, 18 * s),
             Theme.Alpha(Theme.Muted, t));
 
         if (Hotkey != "")

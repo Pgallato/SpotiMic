@@ -267,7 +267,46 @@ if (args.Length > 0 && args[0] == "startup")
     }
     finally { StartupManager.Set(name, exe, false); }
 }
-if (args.Length == 0 || args[0] is "offline" or "denoise" or "policy" or "startup") { }
+if (args.Length == 0 || args[0] is "offline" or "source")
+{
+    // Choix du processus à capter
+    var tree = new ProcessTree([
+        (4, 0, "System"), (10, 4, "explorer"),
+        (100, 10, "Spotify"), (101, 100, "Spotify"), (102, 100, "Spotify"),
+        (200, 10, "vlc"), (300, 10, "vlc"),
+        (400, 10, "ms-teams"), (401, 400, "msedgewebview2"), (402, 401, "msedgewebview2"),
+        (500, 501, "boucle"), (501, 500, "boucle"),
+    ]);
+    uint[] none = [];
+    Check("Source : racine de l'arbre", tree.PickRoot("spotify", 0, () => throw new Exception("inutile")) == 100, "sans lire les sessions audio");
+    Check("Source : application fermée", tree.PickRoot("chrome", 100, () => none) == 0, "");
+    Check("Source : 2 exemplaires, celui qui joue", tree.PickRoot("vlc", 200, () => [101, 300]) == 300, "");
+    Check("Source : 2 exemplaires qui jouent, on garde l'actuel", tree.PickRoot("vlc", 300, () => [200, 300]) == 300, "");
+    Check("Source : 2 exemplaires en pause, on garde l'actuel", tree.PickRoot("vlc", 300, () => none) == 300, "");
+    Check("Source : WebView2 compte pour son hôte", tree.AppOf(402) == (400u, "ms-teams") && tree.Belongs(402, "ms-teams"), "");
+    Check("Source : boucle de parents sans blocage", !tree.Belongs(500, "Spotify") && tree.AppOf(999) == null, "");
+}
+
+if (args.Length == 0 || args[0] is "offline" or "denoise" or "policy" or "startup" or "source") { }
+else if (args[0] == "apps")
+{
+    // Applications proposées comme source ; avec un nom : capte cette application 5 s (rien n'est envoyé sur le câble)
+    foreach (var a in SourceApps.List(ProcessTree.Snapshot())) Console.WriteLine($"{a.Id} | {a.Label} | {(a.Playing ? "joue" : "en pause")}");
+    if (args.Length > 1)
+    {
+        using var eng = new AudioEngine();
+        eng.StatusChanged += st => Console.WriteLine("  " + st);
+        eng.SetMicVolume(0); eng.SetMusicEnabled(false);
+        eng.Start(null, null);
+        foreach (string app in args.Skip(1))
+        {
+            eng.SetSource(app, app);
+            float max = -90;
+            for (int t = 0; t < 50; t++) { Thread.Sleep(100); if (t > 10) max = Math.Max(max, eng.MusicLevelDb); }
+            Console.WriteLine($"{app} : capté {eng.SourceAttached}, niveau max {max:F1} dB");
+        }
+    }
+}
 else if (args[0] == "resolve")
 {
     // Quel micro / câble l'app choisirait pour un choix donné (args[1] = id du micro, vide = défaut Windows)
@@ -385,7 +424,7 @@ else if (args[0] == "spotify")
 }
 else if (args[0] == "spotiduck")
 {
-    // Test du micro avec « Baisser le vrai Spotify » : la musique captée, remontée ×1000, garde-t-elle son niveau ?
+    // Test du micro avec « Baisser Spotify » : la musique captée, remontée ×1000, garde-t-elle son niveau ?
     int pid = System.Diagnostics.Process.GetProcessesByName("Spotify").OrderBy(p => p.StartTime).First().Id;
     async Task<float> Measure(float gain)
     {
@@ -400,10 +439,10 @@ else if (args[0] == "spotiduck")
         rec.StartRecording(); Thread.Sleep(1500); rec.StopRecording(); rec.Dispose();
         return Db(count > 0 ? (float)Math.Sqrt(sum / count) : 0);
     }
-    var ducker = new SpotiMic.SpotifyDucker();
+    var ducker = new SpotiMic.SourceDucker();
     Console.WriteLine($"Spotify normal          : capture {await Measure(1):F1} dB");
-    ducker.Duck(null);
-    try { Console.WriteLine($"Spotify baissé ({ducker.DuckedCount} session) : capture ×1000 {await Measure(1 / SpotiMic.SpotifyDucker.Factor):F1} dB"); }
+    ducker.Duck("Spotify", null);
+    try { Console.WriteLine($"Spotify baissé ({ducker.DuckedCount} session) : capture ×1000 {await Measure(1 / SpotiMic.SourceDucker.Factor):F1} dB"); }
     finally { ducker.Restore(); }
     Console.WriteLine($"Spotify remis           : capture {await Measure(1):F1} dB");
 }

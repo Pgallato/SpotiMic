@@ -22,9 +22,14 @@ public sealed class Settings
     public int GateThresholdDb { get; set; } = -45; // -70 à -20
     public bool VoiceDenoise { get; set; } = true;
     public int DenoiseStrictness { get; set; } = 60; // 0-95 : probabilité de voix minimale (%)
-    /// <summary>Pendant le test du micro : baisser le vrai Spotify dans tes oreilles (tu n'entends que ce que reçoit Discord).</summary>
+    /// <summary>Application dont le son est envoyé : nom du processus sans « .exe », et nom affiché.</summary>
+    public string SourceApp { get; set; } = "Spotify";
+    public string SourceName { get; set; } = "Spotify";
+    /// <summary>Pendant le test du micro : baisser l'application source dans tes oreilles (tu n'entends que ce que reçoit Discord).</summary>
     public bool MuteSpotifyWhileTesting { get; set; }
-    /// <summary>Volume Spotify (mélangeur Windows) d'avant le test, tant qu'il est baissé ; sert à le remettre après un arrêt brutal.</summary>
+    /// <summary>Volume d'avant le test (mélangeur Windows) des applications encore baissées ; sert à le remettre après un arrêt brutal.</summary>
+    public Dictionary<string, float> VolumesBeforeTest { get; set; } = [];
+    /// <summary>Ancien réglage (Spotify seulement), repris dans <see cref="VolumesBeforeTest"/> au chargement.</summary>
     public float? SpotifyVolumeBeforeTest { get; set; }
     /// <summary>Se relier à Macro Deck (état en direct et actions sur un deck, ex. un téléphone).</summary>
     public bool MacroDeckEnabled { get; set; } = true;
@@ -37,10 +42,20 @@ public sealed class Settings
         try
         {
             if (File.Exists(PathFile))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathFile)) ?? new();
+                return Migrate(JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathFile)) ?? new());
         }
         catch { }
         return new();
+    }
+
+    private static Settings Migrate(Settings s)
+    {
+        if (string.IsNullOrWhiteSpace(s.SourceApp)) s.SourceApp = s.SourceName = "Spotify";
+        if (string.IsNullOrWhiteSpace(s.SourceName)) s.SourceName = s.SourceApp;
+        s.VolumesBeforeTest ??= [];
+        if (s.SpotifyVolumeBeforeTest is float v) s.VolumesBeforeTest["Spotify"] = v;
+        s.SpotifyVolumeBeforeTest = null;
+        return s;
     }
 
     public void Save()

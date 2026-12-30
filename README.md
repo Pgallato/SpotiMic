@@ -5,9 +5,9 @@
 ![Windows 10 2004+ et 11](https://img.shields.io/badge/Windows-10%202004%2B%20%7C%2011-0078D4)
 ![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)
 
-SpotiMic est une application Windows qui mélange le son de Spotify à la voix du microphone et envoie le résultat à Discord par un câble audio virtuel. Un raccourci clavier global active ou coupe la musique.
+SpotiMic est une application Windows qui mélange le son de Spotify, ou d'une autre application au choix, à la voix du microphone et envoie le résultat à Discord par un câble audio virtuel. Un raccourci clavier global active ou coupe la musique.
 
-Seul le son de Spotify est capté : les jeux, les notifications et les voix des autres participants ne sont pas transmis. Spotify reste audible normalement sur la sortie audio habituelle.
+Seul le son de l'application choisie est capté : les jeux, les notifications et les voix des autres participants ne sont pas transmis. L'application reste audible normalement sur la sortie audio habituelle.
 
 ## Sommaire
 
@@ -25,6 +25,7 @@ Seul le son de Spotify est capté : les jeux, les notifications et les voix des 
 ## Fonctionnalités
 
 - Activation de la musique par raccourci global, depuis la fenêtre ou depuis la zone de notification
+- Choix de l'application source (Spotify par défaut)
 - Suppression du bruit de fond avec RNNoise, appliquée uniquement à la voix
 - Gain automatique et porte de bruit
 - Affichage en direct du signal envoyé à Discord
@@ -77,7 +78,7 @@ Lorsque la musique est coupée, seule la voix est transmise. La carte en haut de
 
 L'option **Tester le micro**, dans l'onglet **Micros**, diffuse sur la sortie audio de Windows le signal que Discord recevrait. Pendant le test, Discord ne reçoit que du silence. L'utilisation d'un casque est recommandée pour éviter l'effet Larsen.
 
-L'option **Baisser le vrai Spotify pendant le test** atténue la lecture directe de Spotify, afin de n'entendre que la version transmise. Le volume d'origine est rétabli à la fin du test, ou au lancement suivant en cas d'arrêt inattendu.
+L'option **Baisser Spotify pendant le test** (ou l'application source choisie) atténue sa lecture directe, afin de n'entendre que la version transmise. Le volume d'origine est rétabli à la fin du test, ou au lancement suivant en cas d'arrêt inattendu.
 
 ## Configuration
 
@@ -93,6 +94,14 @@ L'option **Baisser le vrai Spotify pendant le test** atténue la lecture directe
 
 - **Micro par défaut** : micro repris automatiquement, en moins de 2 secondes, dès qu'il est branché. Un clic droit sur la liste permet d'oublier un ancien micro.
 - **Utilisé maintenant** : micro actif. S'il est débranché, SpotiMic bascule sur le micro par défaut ou, à défaut, sur celui de Windows.
+
+### Source du son
+
+Par défaut, SpotiMic capte Spotify. Dans l'onglet **Réglages**, le paramètre avancé **Source du son** permet de choisir une autre application, par exemple un navigateur ou VLC.
+
+- La liste contient les applications qui ont ouvert une sortie audio. Si une application n'apparaît pas, y lancer un son, puis rouvrir la liste.
+- Un navigateur est capté en entier : le son de tous ses onglets est transmis.
+- Discord n'est pas proposé, car les autres participants s'entendraient en écho.
 
 ### Réglages généraux
 
@@ -114,12 +123,12 @@ La liaison peut être désactivée dans l'onglet **Réglages**.
 
 ```mermaid
 flowchart LR
-    S[Spotify] --> MIX((Mixage))
+    S[Application source] --> MIX((Mixage))
     M[Microphone] --> N[Anti-bruits] --> G[Porte et gain] --> MIX
     MIX --> C[CABLE Input] --> D[CABLE Output] --> E[Discord]
 ```
 
-Le son de Spotify est obtenu par la capture audio par processus de Windows, disponible depuis la version 2004 de Windows 10.
+Le son de l'application source est obtenu par la capture audio par processus de Windows, disponible depuis la version 2004 de Windows 10.
 
 ## Développement
 
@@ -137,6 +146,9 @@ dotnet run --project SpotiMicTests -- live 5
 
 # Analyser pendant 8 secondes le micro et l'anti-bruits
 dotnet run --project SpotiMicTests -- mic 8
+
+# Lister les applications captables, puis mesurer le son capté dans l'une d'elles
+dotnet run --project SpotiMicTests -- apps Spotify
 
 # Vérifier l'inscription au démarrage de Windows
 dotnet run --project SpotiMicTests -- startup

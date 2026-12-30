@@ -160,7 +160,7 @@ public sealed class MacroDeckLink : IDisposable
                 var now = _read();
                 var ids = new List<string>(6);
                 if (now.Running != _last.Running) ids.Add(SpotiMicIntegration.IdRunning);
-                if (now.SpotifyAttached != _last.SpotifyAttached) ids.Add(SpotiMicIntegration.IdSpotify);
+                if (now.SourceAttached != _last.SourceAttached) ids.Add(SpotiMicIntegration.IdSpotify);
                 if (now.MusicOn != _last.MusicOn)
                 {
                     ids.Add(SpotiMicIntegration.IdMusicOn);
