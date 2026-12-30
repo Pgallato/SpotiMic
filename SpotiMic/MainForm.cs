@@ -873,8 +873,7 @@ public sealed class MainForm : Form
         else
         {
             string? wantOut = AudioEngine.ResolveOutput(_settings.OutputDeviceId);
-            if (current != null && wantOut != null &&
-                (!_engine.IsRunning || current != _engine.MicId || wantOut != _engine.OutputId))
+            if (MicPolicy.NeedsRestart(current, wantOut, _engine.MicId, _engine.OutputId, _engine.IsHealthy))
                 RestartEngine();
         }
 

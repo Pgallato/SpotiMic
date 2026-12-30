@@ -68,6 +68,21 @@ public sealed class AudioEngine : IDisposable
     public bool IsRunning => _output != null;
     public bool SpotifyAttached => _spotifyRecorder != null;
 
+    // Santé des flux : Windows invalide la capture quand le casque décroche, même s'il revient avec le même identifiant.
+    private const int MinStallMs = 5000, MaxStallMs = 60000;
+    private long _lastMicData;
+    private volatile bool _micGotData = true;
+    private int _stallMs = MinStallMs;
+
+    /// <summary>
+    /// False si le micro ou la sortie s'est arrêté tout seul (casque décroché, pilote relancé…) ou si le micro
+    /// n'envoie plus rien : il faut alors relancer le moteur, même si les périphériques sont les mêmes.
+    /// </summary>
+    public bool IsHealthy =>
+        _output is { } o && o.PlaybackState != PlaybackState.Stopped &&
+        _micRecorder is { } m && m.CaptureState != CaptureState.Stopped &&
+        Environment.TickCount64 - Interlocked.Read(ref _lastMicData) < _stallMs;
+
     /// <summary>Périphérique du câble virtuel (le nom change selon Windows : "CABLE Input", "Haut-parleurs (2- VB-Audio Virtual Cable)"…).</summary>
     public static bool IsCable(string name) =>
         name.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase) || name.Contains("CABLE", StringComparison.OrdinalIgnoreCase);
@@ -116,6 +131,8 @@ public sealed class AudioEngine : IDisposable
     public void Start(string? micId, string? outputId)
     {
         Stop();
+        // Micro resté muet depuis la dernière relance : on espace les essais pour ne pas hacher la musique.
+        _stallMs = _micGotData ? MinStallMs : Math.Min(MaxStallMs, _stallMs * 2);
         using var en = new MMDeviceEnumerator();
 
         string outResolved = ResolveOutput(outputId)
@@ -147,6 +164,11 @@ public sealed class AudioEngine : IDisposable
             .WithBufferLength(20)
             .Build();
         HookRecorder(_micRecorder, _micBuffer);
+        _micRecorder.DataAvailable += (_, _, _, _) =>
+        {
+            Interlocked.Exchange(ref _lastMicData, Environment.TickCount64);
+            _micGotData = true;
+        };
 
         // Musique (alimentée quand Spotify est attaché)
         _spotifyBuffer = NewBuffer();
@@ -159,6 +181,8 @@ public sealed class AudioEngine : IDisposable
         _mixTap = new TapSampleProvider(new SoftLimiter(_mixer));
         _output.Init(new SampleToWaveProvider(_mixTap));
         _output.Play();
+        _micGotData = false;
+        Interlocked.Exchange(ref _lastMicData, Environment.TickCount64);
         _micRecorder.StartRecording();
         if (_monitor) TryStartMonitor();
 

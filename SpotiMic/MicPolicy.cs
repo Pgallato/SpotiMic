@@ -31,6 +31,13 @@ public static class MicPolicy
         return new Decision(current, target, reconnected);
     }
 
+    /// <summary>
+    /// Faut-il relancer le moteur ? Comparer les identifiants ne suffit pas : un casque qui décroche puis revient garde
+    /// le même, alors que sa capture est morte (<paramref name="healthy"/> = false).
+    /// </summary>
+    public static bool NeedsRestart(string? mic, string? output, string? engineMic, string? engineOutput, bool healthy) =>
+        mic != null && output != null && (!healthy || mic != engineMic || output != engineOutput);
+
     /// <param name="Mic">Micro à utiliser (null = aucun micro branché).</param>
     /// <param name="Target">Nouvelle cible « par défaut » à mémoriser pour le prochain contrôle.</param>
     /// <param name="Reconnected">True si on vient de rebasculer sur le micro par défaut (→ notification).</param>

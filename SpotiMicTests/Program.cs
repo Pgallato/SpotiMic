@@ -196,6 +196,15 @@ if (args.Length == 0 || args[0] is "offline" or "policy")
     Check("Aucun micro branché → aucun (pas de plantage)", d7.Mic == null, $"{d7.Mic ?? "null"}");
     var d8 = dec(avec, casque, pc, casque, casque, false);
     Check("Rien ne change → rien ne bouge", d8.Mic == casque && !d8.Reconnected, $"{d8.Mic}");
+
+    // Casque = seul micro : il décroche (capture morte) puis revient avec le même identifiant
+    var seul = new HashSet<string> { casque };
+    var off = dec(new HashSet<string>(), casque, null, casque, casque, false);
+    Check("Seul micro décroché → on attend son retour", !MicPolicy.NeedsRestart(off.Mic, "cable", casque, "cable", false), $"{off.Mic ?? "null"}");
+    var back = dec(seul, casque, casque, off.Mic, off.Target, false);
+    Check("Seul micro de retour, même identifiant → moteur relancé", MicPolicy.NeedsRestart(back.Mic, "cable", casque, "cable", false), $"{back.Mic}");
+    Check("Décrochage trop bref pour être vu → moteur relancé", MicPolicy.NeedsRestart(d8.Mic, "cable", casque, "cable", false), $"{d8.Mic}");
+    Check("Tout va bien → pas de relance", !MicPolicy.NeedsRestart(d8.Mic, "cable", casque, "cable", true), $"{d8.Mic}");
 }
 if (args.Length == 0 || args[0] is "offline" or "monitor")
 {
@@ -267,6 +276,22 @@ else if (args[0] == "resolve")
     string Name(string? id) => id == null ? "(aucun)" : en.GetDevice(id).FriendlyName;
     Console.WriteLine($"Choix « {want} » → micro {Name(AudioEngine.ResolveMic(want))}");
     Console.WriteLine($"Câble → {Name(AudioEngine.ResolveOutput(null))}");
+}
+else if (args[0] == "health")
+{
+    // Vrai matériel, en silence (micro et musique à 0) : capture vivante, puis arrêtée comme par un décrochage, puis relancée
+    using var eng = new AudioEngine();
+    eng.SetMicVolume(0); eng.SetMusicEnabled(false);
+    bool Steady(int ms) { for (int t = 0; t < ms; t += 100) { if (!eng.IsHealthy) return false; Thread.Sleep(100); } return true; }
+    Check("Santé : moteur arrêté = pas en bonne santé", !eng.IsHealthy, "");
+    eng.Start(null, null);
+    Check("Santé : stable pendant 8 s (pas de relance inutile)", Steady(8000), "");
+    var field = typeof(AudioEngine).GetField("_micRecorder", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+    ((WasapiRecorder)field.GetValue(eng)!).StopRecording();
+    Thread.Sleep(300);
+    Check("Santé : capture morte détectée", !eng.IsHealthy && eng.IsRunning, $"moteur « en marche » : {eng.IsRunning}");
+    eng.Start(null, null);
+    Check("Santé : rétablie après relance", Steady(6000), "");
 }
 else if (args[0] == "mic")
 {
