@@ -1,82 +1,167 @@
+<img src="docs/icon.png" alt="Logo de SpotiMic" width="96" height="96">
+
 # SpotiMic
 
-Envoie la musique de Spotify dans ton micro Discord (mixée avec ta voix), avec un toggle.
+![Windows 10 2004+ et 11](https://img.shields.io/badge/Windows-10%202004%2B%20%7C%2011-0078D4)
+![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)
 
-```
-Spotify (seulement ce processus) ────────────────────────────┐
-                                                             ├─► CABLE Input ──► (Discord écoute "CABLE Output")
-Ton micro ─► anti-bruits (RNNoise) ─► porte + gain auto ─────┘
-```
+SpotiMic est une application Windows qui mélange le son de Spotify à la voix du microphone et envoie le résultat à Discord par un câble audio virtuel. Un raccourci clavier global active ou coupe la musique.
+
+Seul le son de Spotify est capté : les jeux, les notifications et les voix des autres participants ne sont pas transmis. Spotify reste audible normalement sur la sortie audio habituelle.
+
+## Sommaire
+
+- [Fonctionnalités](#fonctionnalités)
+- [Prérequis](#prérequis)
+- [Installation](#installation)
+- [Configuration de Discord](#configuration-de-discord)
+- [Utilisation](#utilisation)
+- [Configuration](#configuration)
+- [Macro Deck](#macro-deck)
+- [Fonctionnement](#fonctionnement)
+- [Développement](#développement)
+- [Contribuer](#contribuer)
+
+## Fonctionnalités
+
+- Activation de la musique par raccourci global, depuis la fenêtre ou depuis la zone de notification
+- Suppression du bruit de fond avec RNNoise, appliquée uniquement à la voix
+- Gain automatique et porte de bruit
+- Affichage en direct du signal envoyé à Discord
+- Écoute de contrôle du rendu final
+- Retour automatique au micro par défaut lorsqu'il est rebranché
+- Contrôle à distance avec Macro Deck
 
 ## Prérequis
-- Windows 10 2004+ / Windows 11 (capture audio par processus)
-- [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) installé
-- Pour compiler : .NET 11 SDK
 
-## Compiler et installer
-```
-dotnet publish SpotiMic -c Release -r win-x64 --self-contained true -o publish
-```
-Le dossier `publish` est autonome (.NET inclus) : copie-le où tu veux (ex. `%LOCALAPPDATA%\Programs\SpotiMic`)
-et lance `SpotiMic.exe`.
+- Windows 10 version 2004 ou ultérieure, ou Windows 11 (64 bits)
+- [VB-Audio Virtual Cable](https://vb-audio.com/Cable/), câble audio virtuel gratuit
 
-## Réglages Discord (une seule fois)
-Paramètres → Voix et vidéo :
-1. **Périphérique d'entrée** : celui affiché dans l'onglet **Discord** de SpotiMic (bouton Copier)
-   (en général `CABLE Output (VB-Audio Virtual Cable)`).
-2. **Suppression du bruit (Krisp)** : désactivée — sinon la musique est supprimée.
-   SpotiMic a son propre anti-bruits, appliqué à ta voix seulement.
-3. **Contrôle automatique du gain** et **annulation d'écho** : désactivés.
-4. **Sensibilité d'entrée** : décoche « déterminer automatiquement » et baisse le seuil,
-   sinon la musique se coupe entre deux phrases. (En Push-to-talk, la musique ne passe que quand tu appuies.)
+## Installation
+
+1. Télécharger `SpotiMic-Setup-<version>.exe` depuis la page [Releases](https://github.com/Pgallato/SpotiMic/releases/latest).
+2. Lancer le fichier et suivre les étapes. Les droits administrateur ne sont pas nécessaires.
+3. Si VB-Audio Virtual Cable n'est pas détecté, l'installateur propose d'ouvrir sa page de téléchargement. L'installer, puis redémarrer Windows.
+4. Lancer SpotiMic, puis [configurer Discord](#configuration-de-discord).
+
+L'installateur n'est pas signé numériquement. Si Windows SmartScreen affiche un avertissement, choisir **Informations complémentaires**, puis **Exécuter quand même**.
+
+Pour mettre à jour SpotiMic, lancer le nouvel installateur : les réglages sont conservés. La désinstallation se fait depuis **Paramètres > Applications** de Windows.
+
+## Configuration de Discord
+
+Ces réglages se font une seule fois, dans **Paramètres > Voix et vidéo**.
+
+| Paramètre | Valeur |
+|---|---|
+| Périphérique d'entrée | Nom affiché dans l'onglet **Discord** de SpotiMic, en général `CABLE Output (VB-Audio Virtual Cable)` |
+| Suppression du bruit (Krisp) | Désactivée, sinon la musique est filtrée |
+| Annulation d'écho | Désactivée |
+| Contrôle automatique du gain | Désactivé |
+| Sensibilité d'entrée | Manuelle, avec un seuil bas, sinon la musique se coupe entre les phrases |
+
+En mode Push-to-talk, la musique n'est transmise que lorsque la touche est enfoncée.
 
 ## Utilisation
-- **Ctrl+Alt+M** (partout, même en jeu ; modifiable dans l'onglet **Réglages**), le gros bouton rond (ou n'importe où sur la carte du haut), ou **clic gauche sur l'icône** près de l'horloge.
-- La carte du haut montre en direct ce que Discord reçoit : musique en haut (verte si envoyée), voix en bas (bleue si elle passe), gris sinon.
-- Toggle OFF : seule ta voix passe. Toggle ON : voix + Spotify.
-- Fermer la fenêtre la réduit dans la barre des tâches ; « Quitter » via clic droit sur l'icône.
-- Tu continues d'entendre Spotify normalement dans ton casque ; les voix Discord et le son des jeux ne sont **pas** envoyés.
-- **Lancer avec Windows** (interrupteur dans l'onglet Réglages, ou clic droit sur l'icône) : SpotiMic démarre en fond,
-  sans fenêtre, juste l'icône près de l'horloge. Relancer l'app (menu Démarrer, recherche) réaffiche sa fenêtre.
 
-## Micros
-- **Micro par défaut** : choisi parmi tous les micros déjà utilisés par l'app (même débranchés), ou « Micro de Windows ».
-  Dès qu'il est branché (casque rallumé, dongle remis, PC redémarré), SpotiMic y revient tout seul en moins de 2 s
-  et affiche une notification. Clic droit sur la liste → « Oublier » un ancien micro.
-- **Utilisé maintenant** : les micros branchés, avec un vumètre (bleu quand ta voix passe vraiment).
-  Si le micro utilisé disparaît, l'app bascule sur le micro par défaut, sinon sur celui de Windows.
-- **Tester le micro** (interrupteur en bas de l'onglet Micros) : tu entends dans la sortie audio de Windows
-  exactement ce que Discord recevrait : ta voix (après anti-bruits, porte, gain et volume) + la musique si elle est activée.
-  Pendant le test, Discord ne t'entend plus : le câble ne reçoit que du silence.
-  Mets un casque, sinon ça larsenne. Toujours coupé au lancement et quand on ferme la fenêtre.
-  - **Baisser le vrai Spotify pendant le test** (sous-option, mémorisée) : pour n'entendre que la musique telle que Discord
-    la reçoit, sans le vrai Spotify par-dessus. Spotify est baissé de 60 dB dans le mélangeur de volume Windows et SpotiMic
-    remonte d'autant ce qu'il capte (le couper ne marche pas : la capture par processus le perdrait aussi).
-    Le volume est remis à la fin du test, et au prochain lancement si SpotiMic s'est arrêté brutalement.
-- Le câble virtuel est choisi automatiquement ; le nom à mettre dans Discord est affiché dans l'onglet Discord.
+| Action | Commande |
+|---|---|
+| Activer ou couper la musique | `Ctrl+Alt+M`, carte en haut de la fenêtre ou clic gauche sur l'icône de la zone de notification |
+| Réduire l'application | Fermer la fenêtre |
+| Afficher la fenêtre | Relancer `SpotiMic.exe` |
+| Quitter | Clic droit sur l'icône, puis **Quitter** |
 
-## Ta voix
-- **Gain automatique** : remonte et stabilise ta voix (cible -18 dBFS).
-- **Anti-bruits (IA)** : [RNNoise](https://github.com/xiph/rnnoise) + porte vocale qui ne s'ouvre que sur une voix
-  (détection de voix RNNoise **et** son périodique) → coupe mâchage, clics, clavier entre tes phrases.
-  Le curseur « Sévérité » règle l'exigence ; +40 ms de latence.
-- **Porte de bruit** : coupe sous un seuil de volume.
+Lorsque la musique est coupée, seule la voix est transmise. La carte en haut de la fenêtre affiche la musique en vert et la voix en bleu lorsqu'elles sont envoyées à Discord, en gris sinon.
 
-## Réglages
-`settings.json` à côté de l'exe (créé automatiquement) : volumes, micros (par défaut + historique), options de voix,
-`"Hotkey"` (raccourci, plus simple à changer dans l'onglet **Réglages** : clic sur le champ puis la combinaison ;
-Échap annule, Suppr retire le raccourci ; une lettre seule ou Maj+lettre est refusée pour ne pas bloquer la frappe).
+### Tester le micro
 
-**Réglages par défaut** (onglet Réglages, bouton « Réinitialiser » puis « Confirmer ») : remet les volumes,
-les options de ta voix, le raccourci (Ctrl+Alt+M) et le micro par défaut (celui de Windows).
-L'historique des micros et « Lancer avec Windows » sont conservés.
+L'option **Tester le micro**, dans l'onglet **Micros**, diffuse sur la sortie audio de Windows le signal que Discord recevrait. Pendant le test, Discord ne reçoit que du silence. L'utilisation d'un casque est recommandée pour éviter l'effet Larsen.
 
-## Tests
+L'option **Baisser le vrai Spotify pendant le test** atténue la lecture directe de Spotify, afin de n'entendre que la version transmise. Le volume d'origine est rétabli à la fin du test, ou au lancement suivant en cas d'arrêt inattendu.
+
+## Configuration
+
+### Traitement de la voix
+
+| Option | Effet |
+|---|---|
+| Gain automatique | Stabilise le niveau de la voix autour de -18 dBFS |
+| Anti-bruits (IA) | Filtre le bruit avec RNNoise et ne laisse passer que la voix. Le curseur **Sévérité** règle le niveau d'exigence. Ajoute 40 ms de latence |
+| Porte de bruit | Coupe le signal sous un seuil de volume |
+
+### Micros
+
+- **Micro par défaut** : micro repris automatiquement, en moins de 2 secondes, dès qu'il est branché. Un clic droit sur la liste permet d'oublier un ancien micro.
+- **Utilisé maintenant** : micro actif. S'il est débranché, SpotiMic bascule sur le micro par défaut ou, à défaut, sur celui de Windows.
+
+### Réglages généraux
+
+L'onglet **Réglages** permet de modifier le raccourci, de lancer SpotiMic avec Windows (en arrière-plan) et de rétablir les réglages par défaut. La réinitialisation conserve l'historique des micros, le lancement avec Windows et la liaison Macro Deck.
+
+Les réglages sont enregistrés dans `settings.json`, à côté de l'exécutable.
+
+## Macro Deck
+
+SpotiMic peut être contrôlé depuis un téléphone ou une tablette avec [Macro Deck](https://macro-deck.app). À la première connexion, SpotiMic doit être approuvé dans la fenêtre de Macro Deck. Aucune extension supplémentaire n'est nécessaire.
+
+- **Actions** : basculer, activer ou couper la musique
+- **Widgets** : visualiseur, bouton musique et volume de la voix
+- **Variables** : état et niveau de la musique et de la voix, volume de la voix
+
+La liaison peut être désactivée dans l'onglet **Réglages**.
+
+## Fonctionnement
+
+```mermaid
+flowchart LR
+    S[Spotify] --> MIX((Mixage))
+    M[Microphone] --> N[Anti-bruits] --> G[Porte et gain] --> MIX
+    MIX --> C[CABLE Input] --> D[CABLE Output] --> E[Discord]
 ```
-dotnet run --project SpotiMicTests            # tests hors ligne (porte, gain auto, anti-bruits, choix du micro, raccourci)
-dotnet run --project SpotiMicTests -- live 5  # mesure ce qui arrive sur CABLE Output
-dotnet run --project SpotiMicTests -- mic 8   # écoute le micro + le câble et analyse l'anti-bruits
-dotnet run --project SpotiMicTests -- startup # inscription au démarrage (entrée de test, supprimée ensuite)
+
+Le son de Spotify est obtenu par la capture audio par processus de Windows, disponible depuis la version 2004 de Windows 10.
+
+## Développement
+
+Le dépôt contient deux projets : `SpotiMic` (l'application) et `SpotiMicTests` (les tests et outils de diagnostic). La compilation nécessite le SDK .NET 11.
+
+```powershell
+# Lancer l'application
+dotnet run --project SpotiMic
+
+# Tests hors ligne
+dotnet run --project SpotiMicTests
+
+# Mesurer pendant 5 secondes le signal reçu sur CABLE Output
+dotnet run --project SpotiMicTests -- live 5
+
+# Analyser pendant 8 secondes le micro et l'anti-bruits
+dotnet run --project SpotiMicTests -- mic 8
+
+# Vérifier l'inscription au démarrage de Windows
+dotnet run --project SpotiMicTests -- startup
 ```
 
-Dépendances : NAudio 3.3.0, YellowDogMan.RRNoise.NET 0.1.9 (fournit `rnnoise.dll`).
+### Créer l'installateur
+
+Nécessite le [SDK .NET 11](https://dotnet.microsoft.com/download/dotnet/11.0) et [Inno Setup 6](https://jrsoftware.org/isinfo.php). La version est lue dans `SpotiMic/MacroDeck/manifest.json`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+L'installateur est créé dans le dossier `dist`.
+
+### Dépendances
+
+- [NAudio](https://github.com/naudio/NAudio) pour l'audio
+- [RNNoise](https://github.com/xiph/rnnoise) pour la suppression du bruit, via `YellowDogMan.RRNoise.NET`
+- SDK [Macro Deck](https://macro-deck.app) pour le contrôle à distance
+
+## Contribuer
+
+Les bugs et suggestions peuvent être signalés dans les [issues](https://github.com/Pgallato/SpotiMic/issues). Les pull requests sont les bienvenues.
+
+---
+
+SpotiMic est un projet indépendant, non affilié à Spotify ni à Discord.
